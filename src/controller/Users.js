@@ -483,6 +483,99 @@ const loginAdmin = async (req, res) => {
     }
 };
 
+const ONLINE_WINDOW_MS = 45 * 1000;
+const IDLE_WINDOW_MS = 5 * 60 * 1000;
+
+const updatePresence = async (req, res) => {
+    try {
+        const userId = req.authUser?._id;
+        if (!userId) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+
+        const currentTab = typeof req.body?.currentTab === 'string' ? req.body.currentTab.trim().slice(0, 80) : '';
+        const currentPath = typeof req.body?.currentPath === 'string' ? req.body.currentPath.trim().slice(0, 160) : '';
+
+        await Users.findByIdAndUpdate(userId, {
+            isOnline: true,
+            lastActiveAt: new Date(),
+            ...(currentTab ? { currentTab } : {}),
+            ...(currentPath ? { currentPath } : {})
+        });
+
+        return res.status(200).json({ success: true });
+    } catch (error) {
+        console.error('Update presence error:', error);
+        return res.status(500).json({ success: false, message: 'Could not update presence.' });
+    }
+};
+
+const markOffline = async (req, res) => {
+    try {
+        const userId = req.authUser?._id;
+        if (!userId) {
+            return res.status(401).json({ success: false, message: 'Authentication required.' });
+        }
+
+        await Users.findByIdAndUpdate(userId, {
+            isOnline: false,
+            lastActiveAt: new Date()
+        });
+
+        return res.status(200).json({ success: true });
+    } catch (error) {
+        console.error('Mark offline error:', error);
+        return res.status(500).json({ success: false, message: 'Could not mark user offline.' });
+    }
+};
+
+const getActivePresence = async (req, res) => {
+    try {
+        const now = Date.now();
+        const users = await Users.find({})
+            .select('_id name email role department designation image isOnline lastActiveAt currentTab currentPath')
+            .sort({ lastActiveAt: -1, name: 1 })
+            .lean();
+
+        const data = users.map((u) => {
+            const lastMs = u.lastActiveAt ? new Date(u.lastActiveAt).getTime() : 0;
+            const diff = lastMs ? now - lastMs : Infinity;
+            let status = 'offline';
+            if (u.isOnline && diff <= ONLINE_WINDOW_MS) {
+                status = 'online';
+            } else if (u.isOnline && diff <= IDLE_WINDOW_MS) {
+                status = 'idle';
+            }
+
+            return {
+                id: u._id,
+                name: u.name,
+                email: u.email,
+                role: u.role,
+                department: u.department,
+                designation: u.designation || '',
+                image: u.image || '',
+                status,
+                currentTab: u.currentTab || 'Dashboard',
+                currentPath: u.currentPath || '/dashboard',
+                lastActiveAt: u.lastActiveAt
+            };
+        });
+
+        const summary = {
+            total: data.length,
+            online: data.filter((u) => u.status === 'online').length,
+            idle: data.filter((u) => u.status === 'idle').length,
+            offline: data.filter((u) => u.status === 'offline').length
+        };
+
+        return res.status(200).json({ success: true, summary, users: data });
+    } catch (error) {
+        console.error('Get active presence error:', error);
+        return res.status(500).json({ success: false, message: 'Could not fetch active users.' });
+    }
+};
+
 module.exports = {
     add,
     get,
@@ -492,5 +585,8 @@ module.exports = {
     login,
     registerAdmin,
     loginAdmin,
-    sanitizeUser
+    sanitizeUser,
+    updatePresence,
+    markOffline,
+    getActivePresence
 };

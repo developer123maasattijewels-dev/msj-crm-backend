@@ -350,7 +350,7 @@ const notifyChecklistEvent = async ({
         let title = `New Checklist Assigned: ${checklist.taskName}`;
         let message = `A checklist "${checklist.taskName}" has been created and assigned.`;
 
-        if (eventType === "created" || eventType === "assigned") {
+        if (eventType === "created" || eventType === "assigned" || eventType === "updated") {
             const ids = [
                 checklist.assignedTo?._id || checklist.assignedTo,
                 checklist.auditor?._id || checklist.auditor,
@@ -360,8 +360,12 @@ const notifyChecklistEvent = async ({
             type = eventType === "created" ? "checklist_created" : "checklist_assigned";
             title = eventType === "created"
                 ? `New Checklist Created: ${checklist.taskName}`
-                : `Checklist Reassigned: ${checklist.taskName}`;
-            message = `Checklist "${checklist.taskName}" (${checklist.frequency || "One Time"}) has been assigned by ${checklist.assignedBy || actorName || "Workspace Admin"}.`;
+                : eventType === "updated"
+                    ? `Checklist Updated: ${checklist.taskName}`
+                    : `Checklist Reassigned: ${checklist.taskName}`;
+            message = eventType === "updated"
+                ? `Checklist "${checklist.taskName}" (${checklist.frequency || "One Time"}) was updated by ${actorName || checklist.assignedBy || "Workspace Admin"}.`
+                : `Checklist "${checklist.taskName}" (${checklist.frequency || "One Time"}) has been assigned by ${checklist.assignedBy || actorName || "Workspace Admin"}.`;
         } else if (eventType === "due") {
             const ids = [
                 checklist.assignedTo?._id || checklist.assignedTo,
@@ -382,6 +386,7 @@ const notifyChecklistEvent = async ({
             const ids = [
                 ...(checklist.notifyOnCompletionUsers || []).map((u) => u._id || u),
                 checklist.auditor?._id || checklist.auditor,
+                checklist.assignedTo?._id || checklist.assignedTo,
                 ...(checklist.selectNotifyDoerWhenTaskDone && task?.assignedTo
                     ? [task.assignedTo?._id || task.assignedTo]
                     : [])
