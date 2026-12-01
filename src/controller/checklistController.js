@@ -276,10 +276,11 @@ const submitChecklistResponse = async (req, res) => {
 
         const emailNotification = await notifyChecklistEvent({
             checklist,
-            eventType: "response",
+            eventType: normalizedStatus === "Completed" ? "completed" : "response",
+            actorName: savedResponse.submittedBy || "",
             responseEntry: savedResponse,
             customRecipients: recipients,
-            createInApp: false,
+            createInApp: true,
             senderUserId: req.body.senderUserId
         });
 
@@ -1023,15 +1024,14 @@ const updateChecklist = async (req, res) => {
             String(previous.auditor || "") !== String(checklist.auditor || "") ||
             String(previous.assignPC || "") !== String(checklist.assignPC || "");
 
-        if (assigneeChanged) {
-            await notifyChecklistEvent({
-                checklist: data,
-                eventType: "assigned",
-                senderUserId: req.body.senderUserId
-            });
-        }
+        const notificationStatus = await notifyChecklistEvent({
+            checklist: data,
+            eventType: assigneeChanged ? "assigned" : "updated",
+            actorName: req.body.assignedBy || req.authUser?.name || "",
+            senderUserId: req.body.senderUserId
+        });
 
-        return res.status(200).json({ success: true, data });
+        return res.status(200).json({ success: true, data, notificationStatus });
     } catch (error) {
         console.error("Error updating checklist:", error);
         const status = error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;

@@ -51,6 +51,24 @@ const userSchema = new mongoose.Schema(
         emailNotificationsEnabled: {
             type: Boolean,
             default: true
+        },
+        isOnline: {
+            type: Boolean,
+            default: false
+        },
+        lastActiveAt: {
+            type: Date,
+            default: null
+        },
+        currentTab: {
+            type: String,
+            trim: true,
+            default: ''
+        },
+        currentPath: {
+            type: String,
+            trim: true,
+            default: ''
         }
     },
     {
