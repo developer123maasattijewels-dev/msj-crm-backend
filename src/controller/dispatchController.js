@@ -25,6 +25,32 @@ const getDispatches = async (_req, res) => {
     }
 };
 
+const getDispatchableOrders = async (_req, res) => {
+    try {
+        const orders = await Order.find({ amount: { $gt: 0 } })
+            .select("_id orderId customer product amount")
+            .sort({ createdAt: -1 })
+            .lean();
+        return res.status(200).json({ success: true, data: orders });
+    } catch (error) {
+        console.error("[Dispatch] Failed to fetch orders:", error);
+        return res.status(500).json({ success: false, message: "Failed to fetch orders for dispatch." });
+    }
+};
+
+const getDispatchOwners = async (_req, res) => {
+    try {
+        const users = await User.find()
+            .select("_id name department designation role")
+            .sort({ name: 1 })
+            .lean();
+        return res.status(200).json({ success: true, data: users });
+    } catch (error) {
+        console.error("[Dispatch] Failed to fetch follow-up owners:", error);
+        return res.status(500).json({ success: false, message: "Failed to fetch follow-up owners." });
+    }
+};
+
 const saveDispatch = async (req, res) => {
     const isUpdate = req.method === "PUT";
     const {
@@ -167,4 +193,9 @@ const saveDispatch = async (req, res) => {
     }
 };
 
-module.exports = { getDispatches, saveDispatch };
+module.exports = {
+    getDispatches,
+    getDispatchableOrders,
+    getDispatchOwners,
+    saveDispatch,
+};

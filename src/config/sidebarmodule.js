@@ -173,6 +173,36 @@ const sidebarModules = [
         actions: ["view", "edit", "approve"],
         description: "Order inventory check, verification and material allocation"
     },
+    {
+        key: "payment",
+        name: "Payment & Dispatch",
+        route: "/payment",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        isParent: true,
+        actions: ["view"],
+        description: "Client accounts, payment receipts and dispatch follow-up controls"
+    },
+    {
+        key: "payment-accounts",
+        name: "Accounts & Receipts",
+        route: "/payment",
+        parentKey: "payment",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        actions: ["view", "create", "export"],
+        description: "View client balances and article accounts, receive payments and export receipt history"
+    },
+    {
+        key: "payment-dispatch",
+        name: "Dispatch Tracking & Follow-ups",
+        route: "/payment",
+        parentKey: "payment",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        actions: ["view", "create", "edit", "export"],
+        description: "Create order dispatch tracking and update courier details, client feedback, issues and follow-ups"
+    },
 
     // PRODUCTS
     {

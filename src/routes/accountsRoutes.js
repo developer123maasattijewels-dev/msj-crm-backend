@@ -1,5 +1,6 @@
 const express = require("express");
 const authenticateUser = require("../middleware/authenticateUser");
+const requireModuleAccess = require("../middleware/requireModuleAccess");
 const {
     getAccounts,
     getTransactions,
@@ -9,8 +10,8 @@ const {
 const router = express.Router();
 
 router.use(authenticateUser);
-router.get("/", getAccounts);
-router.get("/transactions", getTransactions);
-router.post("/receive", receivePayment);
+router.get("/", requireModuleAccess("payment-accounts", "view"), getAccounts);
+router.get("/transactions", requireModuleAccess("payment-accounts", "view"), getTransactions);
+router.post("/receive", requireModuleAccess("payment-accounts", "create"), receivePayment);
 
 module.exports = router;
