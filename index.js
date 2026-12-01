@@ -24,6 +24,8 @@ const orderRoutes = require('./src/routes/orders')
 const followupRoutes = require('./src/routes/followups')
 const employeeRoutes = require('./src/routes/employeeRoutes')
 const userActivityRoutes = require('./src/routes/userActivityRoutes')
+const accountsRoutes = require('./src/routes/accountsRoutes')
+const dispatchRoutes = require('./src/routes/dispatchRoutes')
 
 const app = express()
 app.use(express.json({ limit: '50mb' }))
@@ -52,6 +54,8 @@ app.use('/followup' , followupRoutes)
 app.use('/employee', employeeRoutes)
 app.use('/employees', employeeRoutes)
 app.use('/activity', userActivityRoutes)
+app.use('/accounts', accountsRoutes)
+app.use('/dispatch', dispatchRoutes)
 
 const server = http.createServer(app)
 try {
