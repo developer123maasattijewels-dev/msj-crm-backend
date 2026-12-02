@@ -8,6 +8,7 @@ const {
     getOrderFormById,
     updateOrderForm,
     deleteOrderForm,
+    getNextOrderId,
     createOrder,
     getOrders,
     getOrderById,
@@ -37,6 +38,7 @@ router.put('/forms/:id', updateOrderForm);
 router.delete('/forms/:id', deleteOrderForm);
 
 // Orders Routes
+router.get('/next-id', getNextOrderId);
 router.post('/add', createOrder);
 router.post('/import-excel', upload.single('file'), importOrdersExcel);
 router.get('/export-excel', exportOrdersExcel);

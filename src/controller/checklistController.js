@@ -118,12 +118,14 @@ const addChecklist = async (req, res) => {
             message: typeof message === "string" ? message.trim() : ""
         });
         const data = await populatePeople(Checklists.findById(checklist._id));
-        const notificationStatus = await notifyChecklistEvent({
-            checklist: data,
-            eventType: "created",
-            senderUserId: req.body.senderUserId
+        res.status(201).json({ success: true, data, notificationStatus: { queued: true } });
+        setImmediate(() => {
+            notifyChecklistEvent({
+                checklist: data,
+                eventType: "created",
+                senderUserId: req.body.senderUserId
+            }).catch(error => console.error("Checklist create notification error:", error));
         });
-        return res.status(201).json({ success: true, data, notificationStatus });
     } catch (error) {
         console.error("Error creating checklist:", error);
         const status = error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;
@@ -1024,14 +1026,15 @@ const updateChecklist = async (req, res) => {
             String(previous.auditor || "") !== String(checklist.auditor || "") ||
             String(previous.assignPC || "") !== String(checklist.assignPC || "");
 
-        const notificationStatus = await notifyChecklistEvent({
-            checklist: data,
-            eventType: assigneeChanged ? "assigned" : "updated",
-            actorName: req.body.assignedBy || req.authUser?.name || "",
-            senderUserId: req.body.senderUserId
+        res.status(200).json({ success: true, data, notificationStatus: { queued: true } });
+        setImmediate(() => {
+            notifyChecklistEvent({
+                checklist: data,
+                eventType: assigneeChanged ? "assigned" : "updated",
+                actorName: req.body.assignedBy || req.authUser?.name || "",
+                senderUserId: req.body.senderUserId
+            }).catch(error => console.error("Checklist update notification error:", error));
         });
-
-        return res.status(200).json({ success: true, data, notificationStatus });
     } catch (error) {
         console.error("Error updating checklist:", error);
         const status = error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;

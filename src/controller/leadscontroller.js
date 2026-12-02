@@ -23,14 +23,15 @@ const addLeads = async (req, res) => {
             notes,
         })
 
+        res.status(200).json({ message: 'Leads added Successfully', leadsdata: newlead })
         if (newlead.assignedTo) {
-            await notifyLeadEvent({
-                lead: newlead,
-                senderUserId: req.user?._id
+            setImmediate(() => {
+                notifyLeadEvent({
+                    lead: newlead,
+                    senderUserId: req.user?._id
+                }).catch(error => console.error("Lead create notification error:", error));
             });
         }
-
-        res.status(200).json({ message: 'Leads added Successfully', leadsdata: newlead })
 
     } catch (error) {
         res.status(500).json({

@@ -121,16 +121,17 @@ exports.createInterview = async (req, res) => {
             createdBy: actorUserId,
         });
 
-        await notifyInterviewEvent({
-            candidate,
-            eventType: "created",
-            senderUserId: actorUserId,
-        });
-
         res.status(201).json({
             success: true,
             message: "Candidate registered successfully.",
             data: candidate,
+        });
+        setImmediate(() => {
+            notifyInterviewEvent({
+                candidate,
+                eventType: "created",
+                senderUserId: actorUserId,
+            }).catch(error => console.error("Candidate create notification error:", error));
         });
     } catch (error) {
         await removeUploadedResume(req.file);

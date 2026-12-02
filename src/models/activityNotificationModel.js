@@ -34,6 +34,8 @@ const activityNotificationSchema = new mongoose.Schema(
                 'lead_assigned',
                 'interview_created',
                 'interview_updated',
+                'employee_onboarded',
+                'employee_updated',
                 'chat_message',
                 'order_created',
                 'order_inventory_verified'
@@ -42,7 +44,7 @@ const activityNotificationSchema = new mongoose.Schema(
         },
         entityType: {
             type: String,
-            enum: ['ticket', 'checklist', 'task', 'lead', 'interview', 'system', 'conversation', 'order'],
+            enum: ['ticket', 'checklist', 'task', 'lead', 'interview', 'employee', 'system', 'conversation', 'order'],
             default: 'system'
         },
         entityId: {

@@ -364,6 +364,11 @@ const employeeSchema = new mongoose.Schema(
         },
 
         // Record metadata
+        candidateId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: "Interview",
+            default: null,
+        },
         createdBy: {
             type: mongoose.Schema.Types.ObjectId,
             ref: "User",
@@ -383,6 +388,7 @@ const employeeSchema = new mongoose.Schema(
 employeeSchema.index({ department: 1 });
 employeeSchema.index({ employmentStatus: 1 });
 employeeSchema.index({ policeVerificationStatus: 1 });
+employeeSchema.index({ candidateId: 1 });
 employeeSchema.index({ createdAt: -1 });
 
 const Employee = mongoose.models.Employee || mongoose.model("Employee", employeeSchema);

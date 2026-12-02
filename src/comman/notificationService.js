@@ -883,6 +883,84 @@ const notifyFollowUpEvent = async ({ followUp, actorName = "", senderUserId }) =
     }
 };
 
+const notifyEmployeeOnboarded = async ({
+    employee,
+    eventType = "created",
+    senderUserId
+}) => {
+    try {
+        if (!employee) return null;
+
+        const [hrUsers, adminUsers] = await Promise.all([
+            findUsersByDepartment("HR"),
+            findAdmins()
+        ]);
+        const internalRecipients = deduplicateUsers([hrUsers, adminUsers]);
+        const isCreated = eventType === "created";
+
+        const title = isCreated
+            ? `New Employee Onboarded: ${employee.name} (${employee.employeeCode})`
+            : `Employee Verification Updated: ${employee.name}`;
+        const message = isCreated
+            ? `${employee.name} has been onboarded as ${employee.designation} in ${employee.department}.`
+            : `${employee.name} (${employee.employeeCode}) verification/status record was updated.`;
+
+        const details = [
+            { label: "Employee Name", value: employee.name },
+            { label: "Employee Code", value: employee.employeeCode },
+            { label: "Department", value: employee.department },
+            { label: "Designation", value: employee.designation },
+            { label: "Joining Date", value: formatDateValue(employee.dateOfJoining) || "-" },
+            { label: "Police Verification", value: employee.policeVerificationStatus || "Pending" },
+            { label: "Medical Check", value: employee.healthStatus || "Pending" },
+            { label: "Documents Uploaded", value: `${employee.documentsUploaded || 0}/${employee.totalDocuments || 13}` }
+        ];
+
+        const internalResult = await dispatchNotifications({
+            recipients: internalRecipients,
+            title,
+            message,
+            type: isCreated ? "employee_onboarded" : "employee_updated",
+            entityType: "employee",
+            entityId: String(employee._id || ""),
+            route: employee._id ? `/hr-onboarding/employee/${employee._id}` : "/hr-onboarding",
+            emailEyebrow: "HR ONBOARDING NOTIFICATION",
+            emailSubject: `[MSJ CRM] ${title}`,
+            emailDetails: details,
+            senderUserId
+        });
+
+        const welcomeEmail = isValidEmail(employee.personalEmail)
+            ? employee.personalEmail
+            : isValidEmail(employee.email)
+                ? employee.email
+                : "";
+
+        if (isCreated && welcomeEmail) {
+            await sendNotificationEmail({
+                to: welcomeEmail,
+                subject: `Welcome to Maa Satti Jewels — ${employee.employeeCode}`,
+                eyebrow: "MAA SATTI JEWELS HR ONBOARDING",
+                title: `Welcome aboard, ${employee.name}!`,
+                message: `Your onboarding dossier with Maa Satti Jewels has been completed. Please keep your Employee Code (${employee.employeeCode}) handy for HR, attendance, and payroll queries.`,
+                details: [
+                    { label: "Employee Code", value: employee.employeeCode },
+                    { label: "Department", value: employee.department },
+                    { label: "Designation", value: employee.designation },
+                    { label: "Date of Joining", value: formatDateValue(employee.dateOfJoining) || "-" },
+                    { label: "Official Email", value: employee.email }
+                ],
+                senderUserId
+            });
+        }
+
+        return internalResult;
+    } catch (error) {
+        console.error("[NotificationService] Employee onboarding notification error:", error);
+        return null;
+    }
+};
+
 module.exports = {
     findUsersByIdentifier,
     findUsersByIds,
@@ -894,6 +972,7 @@ module.exports = {
     notifyChecklistEvent,
     notifyTaskEvent,
     notifyInterviewEvent,
+    notifyEmployeeOnboarded,
     notifyLeadEvent,
     notifyUserWelcome,
     notifyChatMessage,

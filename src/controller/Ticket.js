@@ -110,18 +110,19 @@ const createTicket = async (req, res) => {
       replies: [],
     });
 
-    const notificationStatus = await notifyTicketEvent({
-      ticket,
-      eventType: safeType === 'po' ? 'po_created' : 'created',
-      senderUserId: req.body.senderUserId,
-    });
-
-    return res.status(201).json({
+    res.status(201).json({
       success: true,
       message: 'Ticket created successfully.',
       ticket,
       data: ticket,
-      notificationStatus,
+      notificationStatus: { queued: true },
+    });
+    setImmediate(() => {
+      notifyTicketEvent({
+        ticket,
+        eventType: safeType === 'po' ? 'po_created' : 'created',
+        senderUserId: req.body.senderUserId,
+      }).catch(error => console.error('Ticket create notification error:', error));
     });
   } catch (error) {
     console.error('Create Ticket Error:', error);
@@ -598,18 +599,19 @@ const createDemandTicket = async (req, res) => {
       replies: [],
     });
 
-    const notificationStatus = await notifyTicketEvent({
-      ticket,
-      eventType: isPO ? 'po_created' : 'created',
-      senderUserId: req.body.senderUserId,
-    });
-
-    return res.status(201).json({
+    res.status(201).json({
       success: true,
       message: isPO ? 'Purchase Order created successfully.' : 'Demand ticket created successfully.',
       ticket,
       data: ticket,
-      notificationStatus,
+      notificationStatus: { queued: true },
+    });
+    setImmediate(() => {
+      notifyTicketEvent({
+        ticket,
+        eventType: isPO ? 'po_created' : 'created',
+        senderUserId: req.body.senderUserId,
+      }).catch(error => console.error('Demand ticket create notification error:', error));
     });
   } catch (error) {
     console.error('Create Demand Ticket Error:', error);

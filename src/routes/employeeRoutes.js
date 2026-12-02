@@ -6,8 +6,10 @@ const { randomUUID } = require("crypto");
 const {
     createEmployee,
     getAllEmployees,
+    getEmployeeStats,
     getEmployeeById,
     updateEmployee,
+    updateEmployeeStatus,
     deleteEmployee,
 } = require("../controller/employeeController");
 
@@ -64,11 +66,13 @@ const handleEmployeeUploads = (req, res, next) => {
 
 router.post("/add", handleEmployeeUploads, createEmployee);
 router.post("/", handleEmployeeUploads, createEmployee);
+router.get("/stats", getEmployeeStats);
 router.get("/all", getAllEmployees);
 router.get("/get", getAllEmployees);
 router.get("/", getAllEmployees);
 router.get("/:id", getEmployeeById);
 router.put("/:id", handleEmployeeUploads, updateEmployee);
+router.patch("/:id/status", updateEmployeeStatus);
 router.patch("/:id", handleEmployeeUploads, updateEmployee);
 router.delete("/:id", deleteEmployee);
 

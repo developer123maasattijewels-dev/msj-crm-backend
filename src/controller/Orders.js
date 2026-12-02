@@ -15,6 +15,47 @@ const getOrderQuery = (id) => {
     return { orderId: id };
 };
 
+const isEntryDateLabel = (label = '') =>
+    String(label || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'entrydate';
+
+const stripEntryDateFields = (fields = []) =>
+    Array.isArray(fields) ? fields.filter(f => !isEntryDateLabel(f?.label)) : [];
+
+const formatSequentialOrderId = (num) => `Ord-${String(Math.max(1, num)).padStart(3, '0')}`;
+
+const getHighestSequentialOrderNumber = async () => {
+    const existing = await Order.find({ orderId: /^Ord-\d{1,6}$/i }).select('orderId').lean();
+    let maxNum = 0;
+    for (const row of existing) {
+        const match = String(row.orderId || '').match(/^Ord-(\d{1,6})$/i);
+        if (match) {
+            const parsed = Number.parseInt(match[1], 10);
+            if (Number.isFinite(parsed) && parsed > maxNum) {
+                maxNum = parsed;
+            }
+        }
+    }
+    return maxNum;
+};
+
+const generateNextOrderId = async (offset = 0) => {
+    const maxNum = await getHighestSequentialOrderNumber();
+    return formatSequentialOrderId(maxNum + 1 + offset);
+};
+
+const getNextOrderId = async (req, res) => {
+    try {
+        const orderId = await generateNextOrderId();
+        return res.status(200).json({ success: true, orderId });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to generate next order ID',
+            error: error.message
+        });
+    }
+};
+
 // ── ORDER FORM TEMPLATES CRUD ──────────────────────────────────────────────
 
 // CREATE ORDER FORM TEMPLATE
@@ -29,7 +70,9 @@ const createOrderForm = async (req, res) => {
             });
         }
 
-        if (!Array.isArray(fields) || fields.length === 0) {
+        const sanitizedFields = stripEntryDateFields(fields);
+
+        if (sanitizedFields.length === 0) {
             return res.status(400).json({
                 success: false,
                 message: 'Please add at least one field to the form'
@@ -39,7 +82,7 @@ const createOrderForm = async (req, res) => {
         const orderForm = await OrderForm.create({
             name: name.trim(),
             description: description ? description.trim() : '',
-            fields,
+            fields: sanitizedFields,
             createdBy: createdBy || null
         });
 
@@ -64,10 +107,15 @@ const createOrderForm = async (req, res) => {
 const getOrderForms = async (req, res) => {
     try {
         const forms = await OrderForm.find().sort({ createdAt: -1 });
+        const sanitized = forms.map(form => {
+            const obj = form.toObject();
+            obj.fields = stripEntryDateFields(obj.fields);
+            return obj;
+        });
 
         return res.status(200).json({
             success: true,
-            data: forms
+            data: sanitized
         });
 
     } catch (error) {
@@ -109,9 +157,13 @@ const getOrderFormById = async (req, res) => {
 // UPDATE ORDER FORM
 const updateOrderForm = async (req, res) => {
     try {
+        const updatePayload = { ...req.body };
+        if (Array.isArray(updatePayload.fields)) {
+            updatePayload.fields = stripEntryDateFields(updatePayload.fields);
+        }
         const form = await OrderForm.findByIdAndUpdate(
             req.params.id,
-            req.body,
+            updatePayload,
             { new: true, runValidators: true }
         );
 
@@ -207,7 +259,13 @@ const createOrder = async (req, res) => {
         }
 
         const assignedReceiptNo = receiptNo || (isReceipt ? `RCP-${Date.now().toString().slice(-6)}` : '');
-        const orderId = `ORD-${Date.now()}`;
+        const cleanFieldDefinitions = stripEntryDateFields(customFieldDefinitions);
+        const cleanCustomFields = { ...(customFields || {}) };
+        Object.keys(cleanCustomFields).forEach((k) => {
+            if (isEntryDateLabel(k)) {
+                delete cleanCustomFields[k];
+            }
+        });
 
         // Ensure key values are extracted from customFields if not provided at root
         let custName = customer || '';
@@ -216,7 +274,7 @@ const createOrder = async (req, res) => {
         let amt = Number(amount) || 0;
 
         if (!custName || !prodName || !amt) {
-            for (const [key, val] of Object.entries(customFields)) {
+            for (const [key, val] of Object.entries(cleanCustomFields)) {
                 if (val === undefined || val === null || val === '') continue;
                 const kLower = key.toLowerCase();
                 if (!custName && (kLower.includes('customer') || kLower.includes('client') || kLower === 'name')) {
@@ -239,14 +297,14 @@ const createOrder = async (req, res) => {
             orderImages = images;
         } else if (typeof images === 'string' && images.trim()) {
             orderImages = [images.trim()];
-        } else if (Array.isArray(customFields?.images) && customFields.images.length > 0) {
-            orderImages = customFields.images;
-        } else if (typeof customFields?.image === 'string' && customFields.image.trim()) {
-            orderImages = [customFields.image.trim()];
+        } else if (Array.isArray(cleanCustomFields?.images) && cleanCustomFields.images.length > 0) {
+            orderImages = cleanCustomFields.images;
+        } else if (typeof cleanCustomFields?.image === 'string' && cleanCustomFields.image.trim()) {
+            orderImages = [cleanCustomFields.image.trim()];
         }
 
-        if (orderImages.length === 0 && customFields && typeof customFields === 'object') {
-            for (const [k, v] of Object.entries(customFields)) {
+        if (orderImages.length === 0 && cleanCustomFields && typeof cleanCustomFields === 'object') {
+            for (const [k, v] of Object.entries(cleanCustomFields)) {
                 if (!v) continue;
                 const kLower = k.toLowerCase();
                 if (kLower.includes('image') || kLower.includes('photo') || kLower.includes('design') || kLower.includes('pic') || kLower.includes('cad')) {
@@ -259,39 +317,68 @@ const createOrder = async (req, res) => {
             }
         }
 
-        const order = await Order.create({
-            orderId,
-            formId: formId || null,
-            formType: formType || '',
-            customer: custName,
-            product: prodName,
-            phone: ph,
-            amount: amt,
-            date: date || new Date().toISOString().split('T')[0],
-            customFieldDefinitions,
-            customFields,
-            images: orderImages,
-            status: status || 'Processing',
-            inventoryStatus: 'Pending Verification',
-            inventoryDetails: {
-                orderNumber: orderId,
-                clientName: custName,
-                clientCode: customFields?.['Client Code'] || customFields?.['client code'] || customFields?.clientCode || '',
-                skuCode: customFields?.['SKU Code'] || customFields?.['sku code'] || customFields?.sku || '',
-                productName: prodName,
-                requiredQuantity: customFields?.['Quantity'] || customFields?.['quantity'] || customFields?.qty || '1',
-                goldWeight: customFields?.['Gold Weight'] || customFields?.['gross weight'] || customFields?.weight || '',
-                diamondDetails: customFields?.['Diamond Details'] || customFields?.['diamond quality'] || '',
-                status: 'Pending Verification',
-                remarks: '',
-                submittedToPC: false
-            },
-            payment: payment || 'Pending',
-            hasReceipt: isReceipt,
-            receiptNo: assignedReceiptNo,
-            receiptDate: isReceipt ? new Date() : null,
-            createdBy: createdBy || null
-        });
+        let order = null;
+        let lastDuplicateErr = null;
+        for (let attempt = 0; attempt < 5; attempt++) {
+            const orderId = await generateNextOrderId(attempt);
+            const orderCustomFields = { ...cleanCustomFields };
+            // Sync any Order ID custom field with the sequential Order ID
+            for (const f of cleanFieldDefinitions) {
+                if (String(f?.label || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'orderid') {
+                    orderCustomFields[f.id] = orderId;
+                    orderCustomFields[f.label] = orderId;
+                }
+            }
+            if (Object.prototype.hasOwnProperty.call(orderCustomFields, 'Order ID')) {
+                orderCustomFields['Order ID'] = orderId;
+            }
+
+            try {
+                order = await Order.create({
+                    orderId,
+                    formId: formId || null,
+                    formType: formType || '',
+                    customer: custName,
+                    product: prodName,
+                    phone: ph,
+                    amount: amt,
+                    date: date || new Date().toISOString().split('T')[0],
+                    customFieldDefinitions: cleanFieldDefinitions,
+                    customFields: orderCustomFields,
+                    images: orderImages,
+                    status: status || 'Processing',
+                    inventoryStatus: 'Pending Verification',
+                    inventoryDetails: {
+                        orderNumber: orderId,
+                        clientName: custName,
+                        clientCode: orderCustomFields?.['Client Code'] || orderCustomFields?.['client code'] || orderCustomFields?.clientCode || '',
+                        skuCode: orderCustomFields?.['SKU Code'] || orderCustomFields?.['sku code'] || orderCustomFields?.sku || '',
+                        productName: prodName,
+                        requiredQuantity: orderCustomFields?.['Quantity'] || orderCustomFields?.['quantity'] || orderCustomFields?.qty || '1',
+                        goldWeight: orderCustomFields?.['Gold Weight'] || orderCustomFields?.['gross weight'] || orderCustomFields?.weight || '',
+                        diamondDetails: orderCustomFields?.['Diamond Details'] || orderCustomFields?.['diamond quality'] || '',
+                        status: 'Pending Verification',
+                        remarks: '',
+                        submittedToPC: false
+                    },
+                    payment: payment || 'Pending',
+                    hasReceipt: isReceipt,
+                    receiptNo: assignedReceiptNo,
+                    receiptDate: isReceipt ? new Date() : null,
+                    createdBy: createdBy || null
+                });
+                break;
+            } catch (createErr) {
+                if (createErr?.code === 11000 && attempt < 4) {
+                    lastDuplicateErr = createErr;
+                    continue;
+                }
+                throw createErr;
+            }
+        }
+        if (!order && lastDuplicateErr) {
+            throw lastDuplicateErr;
+        }
 
         // Trigger notification to Inventory Department
         notifyOrderCreated({
@@ -519,7 +606,11 @@ const verifyInventory = async (req, res) => {
             submittedToPC: Boolean(submitToPC)
         };
 
-        const resolvedStatus = inventoryStatus || mergedDetails.status || (submitToPC ? 'Verified' : 'Draft');
+        const rawCandidateStatus = String(inventoryStatus || mergedDetails.status || '').trim();
+        const isPendingOrEmpty = !rawCandidateStatus || ['pending verification', 'pending', 'draft'].includes(rawCandidateStatus.toLowerCase());
+        const resolvedStatus = submitToPC
+            ? (isPendingOrEmpty ? 'Completed' : rawCandidateStatus)
+            : (rawCandidateStatus || 'Draft');
         mergedDetails.status = resolvedStatus;
 
         const updatedCustomFields = {
@@ -708,7 +799,8 @@ const importOrdersExcel = async (req, res) => {
 
         const validOrders = [];
         const invalidRows = [];
-        const nowBase = Date.now();
+        const baseSeqNum = await getHighestSequentialOrderNumber();
+        let seqCounter = 0;
 
         for (let i = 0; i < rows.length; i++) {
             const row = rows[i];
@@ -820,7 +912,8 @@ const importOrdersExcel = async (req, res) => {
                 customFields['Image'] = orderImages[0];
             }
 
-            const uniqueOrderId = `ORD-${nowBase}-${i + 1}`;
+            seqCounter += 1;
+            const uniqueOrderId = formatSequentialOrderId(baseSeqNum + seqCounter);
 
             validOrders.push({
                 orderId: uniqueOrderId,
@@ -951,36 +1044,88 @@ const exportOrdersExcel = async (req, res) => {
         };
 
         const orderImagesList = orders.map(extractOrderImagesBackend);
-        const maxImagesCount = Math.max(1, ...orderImagesList.map(l => l.length));
+        const maxImagesCount = Math.max(0, ...orderImagesList.map(l => l.length));
+
+        const skipExportKeys = new Set([
+            'orderid', 'entrydate', 'images', 'image', 'hasreceipt', 'generatereceipt',
+            'receipt', 'receiptno', 'receiptdate', 'inventorystatus', 'inventoryremarks',
+            'inventoryavailableqty', 'inventoryshortageqty', 'inventoryverifiedby',
+            'inventoryverifieddate'
+        ]);
+
+        const dynamicColsMap = new Map();
+        const getFieldLabelMap = (o) => {
+            const m = new Map();
+            (o.customFieldDefinitions || []).forEach(f => {
+                if (f?.id && f?.label) m.set(String(f.id).toLowerCase(), String(f.label).trim());
+            });
+            return m;
+        };
+
+        const extractOrderExportFields = (o) => {
+            const values = {};
+            const cf = o.customFields || {};
+            const labelMap = getFieldLabelMap(o);
+
+            const addVal = (label, rawVal) => {
+                if (rawVal === undefined || rawVal === null || typeof rawVal === 'object') return;
+                const s = String(rawVal).trim();
+                if (!s) return;
+                const norm = label.toLowerCase().replace(/[^a-z0-9]/g, '');
+                if (!norm || skipExportKeys.has(norm)) return;
+                if (s.startsWith('data:image/') || s.includes('fakepath') || s.length > 300) return;
+                if (!dynamicColsMap.has(norm)) {
+                    dynamicColsMap.set(norm, label);
+                }
+                if (!values[norm]) {
+                    values[norm] = s;
+                }
+            };
+
+            (o.customFieldDefinitions || []).forEach(f => {
+                if (!f?.label) return;
+                const rawVal = cf[f.id] !== undefined ? cf[f.id] : cf[f.label];
+                addVal(f.label.trim(), rawVal);
+            });
+
+            Object.entries(cf).forEach(([k, v]) => {
+                if (/^(field_|f_|\$|_)/i.test(k)) {
+                    const mapped = labelMap.get(k.toLowerCase());
+                    if (mapped) addVal(mapped, v);
+                    return;
+                }
+                addVal(k.trim(), v);
+            });
+
+            if (o.customer) addVal('Customer Name', o.customer);
+            if (o.phone) addVal('Phone Number', o.phone);
+            if (o.product) addVal('Product Name', o.product);
+            if (o.amount) addVal('Total Amount', o.amount);
+            if (o.notes) addVal('Order Notes', o.notes);
+
+            return values;
+        };
+
+        const extractedRows = orders.map(extractOrderExportFields);
+
+        const rawInvStatus = (o) => {
+            const st = o.inventoryStatus || o.inventoryDetails?.status || '';
+            if ((!st || st === 'Pending Verification') && o.inventoryDetails?.submittedToPC) {
+                return 'Completed';
+            }
+            return st || 'Pending Verification';
+        };
 
         const baseColumns = [
             { header: 'Order ID', key: 'orderId', width: 16 },
-            { header: 'Order Date', key: 'date', width: 14 },
+            { header: 'Order Date', key: 'date', width: 16 },
             { header: 'Order Status', key: 'status', width: 15 },
-            { header: 'Payment Status', key: 'payment', width: 15 },
-            { header: 'Client / Customer Name', key: 'customer', width: 22 },
-            { header: 'Client Code', key: 'clientCode', width: 14 },
-            { header: 'Phone Number', key: 'phone', width: 15 },
-            { header: 'Product Name', key: 'product', width: 24 },
-            { header: 'SKU Code', key: 'sku', width: 15 },
-            { header: 'Category', key: 'category', width: 16 },
-            { header: 'Total Amount', key: 'amount', width: 14 },
-            { header: 'Advance Paid', key: 'advance', width: 14 },
-            { header: 'Expected Delivery Date', key: 'deliveryDate', width: 18 },
-            { header: 'Metal & Purity', key: 'metalPurity', width: 16 },
-            { header: 'Gross Weight', key: 'weight', width: 14 },
-            { header: 'Net Weight', key: 'netWeight', width: 14 },
-            { header: 'Quantity', key: 'quantity', width: 10 },
-            { header: 'Mode of Order', key: 'modeOfOrder', width: 16 },
-            { header: 'Item Size', key: 'itemSize', width: 14 },
-            { header: 'Polki Quality', key: 'polkiQuality', width: 16 },
-            { header: 'Diamond Quality', key: 'diamondQuality', width: 16 },
-            { header: 'Color Stone', key: 'colorStone', width: 16 },
-            { header: 'Type of Puwai', key: 'typeOfPuwai', width: 16 },
-            { header: 'Casting Color', key: 'castingColor', width: 15 },
-            { header: 'Safara Type', key: 'safaraType', width: 15 },
-            { header: 'CRM Name', key: 'crmName', width: 16 },
-            { header: 'Order Notes', key: 'notes', width: 28 }
+            { header: 'Inventory Status', key: 'inventoryStatus', width: 20 },
+            ...Array.from(dynamicColsMap.entries()).map(([normKey, headerLabel]) => ({
+                header: headerLabel,
+                key: `cf_${normKey}`,
+                width: 20
+            }))
         ];
 
         const imageColIndex = baseColumns.length;
@@ -1006,38 +1151,21 @@ const exportOrdersExcel = async (req, res) => {
 
         for (let i = 0; i < orders.length; i++) {
             const o = orders[i];
-            const cf = o.customFields || {};
-            const rowIndex = i + 1; // 0-based row index in ExcelJS for addImage (row 1 is header)
+            const rowIndex = i + 1;
 
             const rowData = {
                 orderId: o.orderId || o._id,
-                date: o.date || '',
+                date: o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-IN') : (o.date || ''),
                 status: o.status || 'Processing',
-                payment: o.payment || 'Pending',
-                customer: o.customer || cf['Customer Name'] || '',
-                clientCode: cf['Client Code'] || '',
-                phone: o.phone || cf['Phone Number'] || '',
-                product: o.product || cf['Product Name'] || '',
-                sku: cf['SKU Code'] || '',
-                category: cf['Category'] || '',
-                amount: o.amount || 0,
-                advance: cf['Advance Paid'] || '',
-                deliveryDate: cf['Delivery Date'] || cf['Expected Delivery Date'] || '',
-                metalPurity: cf['Metal & Purity'] || '',
-                weight: cf['Gross Weight'] || '',
-                netWeight: cf['Net Weight'] || '',
-                quantity: cf['Quantity'] || '1',
-                modeOfOrder: cf['Mode of Order'] || '',
-                itemSize: cf['Item Size'] || '',
-                polkiQuality: cf['Polki Quality'] || '',
-                diamondQuality: cf['Diamond Quality'] || '',
-                colorStone: cf['Color Stone'] || '',
-                typeOfPuwai: cf['Type of Puwai'] || '',
-                castingColor: cf['Casting Color'] || '',
-                safaraType: cf['Safara Type'] || '',
-                crmName: cf['CRM Name'] || '',
-                notes: o.notes || cf['Order Notes'] || ''
+                inventoryStatus: rawInvStatus(o),
             };
+
+            const vals = extractedRows[i] || {};
+            dynamicColsMap.forEach((_, normKey) => {
+                if (vals[normKey]) {
+                    rowData[`cf_${normKey}`] = vals[normKey];
+                }
+            });
 
             const row = worksheet.addRow(rowData);
             row.height = 30;
@@ -1108,6 +1236,7 @@ module.exports = {
     getOrderFormById,
     updateOrderForm,
     deleteOrderForm,
+    getNextOrderId,
     createOrder,
     getOrders,
     getOrderById,

@@ -2,6 +2,8 @@ const mongoose = require("mongoose");
 const fs = require("fs");
 const path = require("path");
 const { Employee, EMPLOYEE_DOCUMENT_KEYS } = require("../models/employeeModel");
+const Interview = require("../models/interviewformmodel");
+const { notifyEmployeeOnboarded } = require("../comman/notificationService");
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -62,8 +64,11 @@ const removeStoredFileByUrl = async (fileUrl) => {
     }
 };
 
-const buildUploadUrl = (req, filename) =>
-    `${req.protocol}://${req.get("host")}/uploads/${encodeURIComponent(filename)}`;
+const buildUploadUrl = (req, filename) => {
+    const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
+    const protocol = forwardedProto || req.protocol || "http";
+    return `${protocol}://${req.get("host")}/uploads/${encodeURIComponent(filename)}`;
+};
 
 const parseEmployeeBody = (req) => {
     const raw = req.body || {};
@@ -176,6 +181,19 @@ const normalizeEmployeeFields = (payload, existing = null) => {
                 ? trimStr(existing[key], fallback)
                 : fallback;
 
+    const pickAlias = (primaryKey, aliasKey, fallback = "") => {
+        if (Object.prototype.hasOwnProperty.call(payload, primaryKey)) {
+            return trimStr(payload[primaryKey], fallback);
+        }
+        if (Object.prototype.hasOwnProperty.call(payload, aliasKey)) {
+            return trimStr(payload[aliasKey], fallback);
+        }
+        if (existing) {
+            return trimStr(existing[primaryKey] ?? existing[aliasKey], fallback);
+        }
+        return fallback;
+    };
+
     const hasPrevExp = Object.prototype.hasOwnProperty.call(payload, "hasPreviousExperience")
         ? Boolean(payload.hasPreviousExperience === true || payload.hasPreviousExperience === "true")
         : Boolean(existing?.hasPreviousExperience);
@@ -184,6 +202,20 @@ const normalizeEmployeeFields = (payload, existing = null) => {
     const employeeCode = rawCode
         ? rawCode.toUpperCase()
         : existing?.employeeCode || `MSJ-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
+
+    const rawCandidateId = Object.prototype.hasOwnProperty.call(payload, "candidateId")
+        ? payload.candidateId
+        : existing?.candidateId;
+    const candidateId =
+        rawCandidateId && mongoose.isValidObjectId(rawCandidateId)
+            ? new mongoose.Types.ObjectId(rawCandidateId)
+            : null;
+
+    const salaryValue = Object.prototype.hasOwnProperty.call(payload, "monthlySalary")
+        ? trimStr(payload.monthlySalary)
+        : Object.prototype.hasOwnProperty.call(payload, "salary")
+            ? trimStr(payload.salary)
+            : trimStr(existing?.monthlySalary);
 
     return {
         name: pick("name"),
@@ -226,11 +258,11 @@ const normalizeEmployeeFields = (payload, existing = null) => {
 
         department: pick("department"),
         designation: pick("designation"),
-        dateOfJoining: pick("dateOfJoining") || pick("joiningDate"),
+        dateOfJoining: pickAlias("dateOfJoining", "joiningDate"),
         employmentType: pick("employmentType", "Full-Time") || "Full-Time",
-        employmentStatus: pick("employmentStatus") || pick("status") || "Active",
+        employmentStatus: pickAlias("employmentStatus", "status", "Active") || "Active",
         reportingManager: pick("reportingManager"),
-        monthlySalary: pick("monthlySalary") || (payload.salary !== undefined ? String(payload.salary) : existing?.monthlySalary || ""),
+        monthlySalary: salaryValue,
         ctc: pick("ctc"),
         bankName: pick("bankName"),
         accountHolderName: pick("accountHolderName"),
@@ -248,7 +280,7 @@ const normalizeEmployeeFields = (payload, existing = null) => {
         insurancePolicyNo: pick("insurancePolicyNo"),
         healthNotes: pick("healthNotes"),
         policeVerificationStatus:
-            pick("policeVerificationStatus") || pick("policeStatus") || "Pending",
+            pickAlias("policeVerificationStatus", "policeStatus", "Pending") || "Pending",
         policeStation: pick("policeStation"),
         verificationRefNo: pick("verificationRefNo"),
         verificationDate: pick("verificationDate"),
@@ -258,6 +290,7 @@ const normalizeEmployeeFields = (payload, existing = null) => {
         documents: normalizedDocs,
         documentsUploaded: countUploadedDocuments(normalizedDocs),
         totalDocuments: EMPLOYEE_DOCUMENT_KEYS.length,
+        candidateId,
     };
 };
 
@@ -295,6 +328,72 @@ const findEmployeeByParam = async (id) => {
     return Employee.findOne({ employeeCode: normalizedCode });
 };
 
+const computeEmployeeStats = async () => {
+    const [summary, departments] = await Promise.all([
+        Employee.aggregate([
+            {
+                $group: {
+                    _id: null,
+                    total: { $sum: 1 },
+                    active: {
+                        $sum: { $cond: [{ $eq: ["$employmentStatus", "Active"] }, 1, 0] },
+                    },
+                    verified: {
+                        $sum: { $cond: [{ $eq: ["$policeVerificationStatus", "Verified"] }, 1, 0] },
+                    },
+                    healthCleared: {
+                        $sum: { $cond: [{ $eq: ["$healthStatus", "Cleared"] }, 1, 0] },
+                    },
+                    docsComplete: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $gte: [
+                                        "$documentsUploaded",
+                                        { $ifNull: ["$totalDocuments", EMPLOYEE_DOCUMENT_KEYS.length] },
+                                    ],
+                                },
+                                1,
+                                0,
+                            ],
+                        },
+                    },
+                },
+            },
+        ]),
+        Employee.distinct("department"),
+    ]);
+
+    const row = summary[0] || {};
+    const total = row.total || 0;
+    const verified = row.verified || 0;
+
+    return {
+        total,
+        active: row.active || 0,
+        verified,
+        pendingVerification: Math.max(0, total - verified),
+        healthCleared: row.healthCleared || 0,
+        docsComplete: row.docsComplete || 0,
+        departments: departments.filter(Boolean).sort(),
+    };
+};
+
+exports.getEmployeeStats = async (req, res) => {
+    try {
+        const stats = await computeEmployeeStats();
+        return res.status(200).json({
+            success: true,
+            data: stats,
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: error.message,
+        });
+    }
+};
+
 exports.createEmployee = async (req, res) => {
     try {
         const payload = applyUploadedFilesToPayload(req, parseEmployeeBody(req));
@@ -319,6 +418,33 @@ exports.createEmployee = async (req, res) => {
         const employee = await Employee.create({
             ...normalized,
             createdBy: actorUserId,
+        });
+
+        if (normalized.candidateId) {
+            try {
+                const candidateUpdates = {
+                    hiringStatus: "Joined",
+                    "joining.employeeId": employee.employeeCode,
+                };
+                if (employee.dateOfJoining) {
+                    const parsedJoiningDate = new Date(`${employee.dateOfJoining}T00:00:00.000Z`);
+                    if (!Number.isNaN(parsedJoiningDate.getTime())) {
+                        candidateUpdates["joining.joiningDate"] = parsedJoiningDate;
+                    }
+                }
+                if (actorUserId) {
+                    candidateUpdates.lastUpdatedBy = actorUserId;
+                }
+                await Interview.findByIdAndUpdate(normalized.candidateId, { $set: candidateUpdates });
+            } catch (linkError) {
+                console.error("Candidate onboarding link update warning:", linkError.message);
+            }
+        }
+
+        await notifyEmployeeOnboarded({
+            employee,
+            eventType: "created",
+            senderUserId: actorUserId,
         });
 
         return res.status(201).json({
@@ -347,6 +473,7 @@ exports.getAllEmployees = async (req, res) => {
             employmentStatus,
             policeStatus,
             policeVerificationStatus,
+            healthStatus,
             page = 1,
             limit = 100,
         } = req.query;
@@ -375,6 +502,10 @@ exports.getAllEmployees = async (req, res) => {
             }
         }
 
+        if (healthStatus && !["All", "All Health Statuses"].includes(healthStatus)) {
+            filter.healthStatus = healthStatus;
+        }
+
         if (search.trim()) {
             const regex = new RegExp(escapeRegex(search.trim()), "i");
             filter.$or = [
@@ -388,14 +519,16 @@ exports.getAllEmployees = async (req, res) => {
             ];
         }
 
-        const [employees, total] = await Promise.all([
+        const [employees, total, stats] = await Promise.all([
             Employee.find(filter).sort({ createdAt: -1 }).skip(skip).limit(pageSize),
             Employee.countDocuments(filter),
+            computeEmployeeStats(),
         ]);
 
         return res.status(200).json({
             success: true,
             data: employees.map(serializeEmployee),
+            stats,
             pagination: {
                 total,
                 currentPage: pageNumber,
@@ -506,6 +639,88 @@ exports.updateEmployee = async (req, res) => {
         return res.status(statusCode).json({
             success: false,
             message: error.code === 11000 ? "Employee code already exists." : error.message,
+        });
+    }
+};
+
+exports.updateEmployeeStatus = async (req, res) => {
+    try {
+        const existing = await findEmployeeByParam(req.params.id);
+        if (!existing) {
+            return res.status(404).json({
+                success: false,
+                message: "Employee not found.",
+            });
+        }
+
+        const body = req.body || {};
+        const allowedFields = [
+            "employmentStatus",
+            "policeVerificationStatus",
+            "policeStation",
+            "verificationRefNo",
+            "verificationDate",
+            "policeOfficerRemarks",
+            "courtRecordCheck",
+            "healthStatus",
+            "checkupDate",
+            "medicalClinicName",
+            "bloodPressure",
+            "allergies",
+            "chronicConditions",
+            "insurancePolicyNo",
+            "healthNotes",
+        ];
+
+        const updates = {};
+        if (Object.prototype.hasOwnProperty.call(body, "status") && !Object.prototype.hasOwnProperty.call(body, "employmentStatus")) {
+            updates.employmentStatus = String(body.status || "").trim();
+        }
+        if (Object.prototype.hasOwnProperty.call(body, "policeStatus") && !Object.prototype.hasOwnProperty.call(body, "policeVerificationStatus")) {
+            updates.policeVerificationStatus = String(body.policeStatus || "").trim();
+        }
+
+        for (const field of allowedFields) {
+            if (Object.prototype.hasOwnProperty.call(body, field)) {
+                updates[field] = typeof body[field] === "string" ? body[field].trim() : body[field];
+            }
+        }
+
+        if (Object.keys(updates).length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "No status or verification fields were provided.",
+            });
+        }
+
+        const actorUserId = resolveUserId(req);
+        if (actorUserId) {
+            updates.lastUpdatedBy = actorUserId;
+        }
+
+        const updated = await Employee.findByIdAndUpdate(
+            existing._id,
+            { $set: updates },
+            { new: true, runValidators: true }
+        );
+
+        await notifyEmployeeOnboarded({
+            employee: updated,
+            eventType: "updated",
+            senderUserId: actorUserId,
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "Employee status & verification updated.",
+            data: serializeEmployee(updated),
+        });
+    } catch (error) {
+        const statusCode =
+            error.name === "ValidationError" || error.name === "CastError" ? 400 : 500;
+        return res.status(statusCode).json({
+            success: false,
+            message: error.message,
         });
     }
 };

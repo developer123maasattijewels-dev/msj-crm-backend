@@ -172,20 +172,21 @@ const add = async (req, res) => {
             .populate("relatedLead", "name phone email source interestedProduct status")
             .populate("assignedTo", "name email designation department role image");
 
-        if (populatedTask?.assignedTo) {
-            await notifyTaskEvent({
-                task: populatedTask,
-                eventType: "assigned",
-                senderUserId: req.body.senderUserId
-            });
-        }
-
-        return res.status(201).json({
+        res.status(201).json({
             success: true,
             message: "Task added successfully.",
             data: populatedTask,
             task: populatedTask
         });
+        if (populatedTask?.assignedTo) {
+            setImmediate(() => {
+                notifyTaskEvent({
+                    task: populatedTask,
+                    eventType: "assigned",
+                    senderUserId: req.body.senderUserId
+                }).catch(error => console.error("Task create notification error:", error));
+            });
+        }
     } catch (error) {
         console.error("Error creating task:", error);
         return res.status(500).json({
