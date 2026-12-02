@@ -459,23 +459,33 @@ exports.updateInterview = async (req, res) => {
             (updates["interview.interviewDate"] &&
                 String(updates["interview.interviewDate"]) !== String(candidate.interview?.interviewDate || ""));
 
-        if (statusOrScheduleChanged) {
-            await notifyInterviewEvent({
-                candidate: updatedCandidate,
-                eventType: "updated",
-                senderUserId: actorUserId,
-            });
-        }
-
-        if (req.file && previousResumeUrl) {
-            await removeResumeByUrl(previousResumeUrl);
-        }
-
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             message: "Candidate profile updated successfully.",
             data: updatedCandidate,
         });
+        if ((req.file && previousResumeUrl) || statusOrScheduleChanged) {
+            setImmediate(async () => {
+                if (req.file && previousResumeUrl) {
+                    try {
+                        await removeResumeByUrl(previousResumeUrl);
+                    } catch (error) {
+                        console.error("Previous candidate resume cleanup error:", error);
+                    }
+                }
+                if (statusOrScheduleChanged) {
+                    try {
+                        await notifyInterviewEvent({
+                            candidate: updatedCandidate,
+                            eventType: "updated",
+                            senderUserId: actorUserId,
+                        });
+                    } catch (error) {
+                        console.error("Candidate update notification error:", error);
+                    }
+                }
+            });
+        }
     } catch (error) {
         await removeUploadedResume(req.file);
         const statusCode = error.statusCode || (error.name === "ValidationError" || error.name === "CastError" ? 400 : 500);

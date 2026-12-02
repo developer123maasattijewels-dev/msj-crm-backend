@@ -117,14 +117,20 @@ const addChecklist = async (req, res) => {
             taskName: taskName.trim(),
             message: typeof message === "string" ? message.trim() : ""
         });
-        const data = await populatePeople(Checklists.findById(checklist._id));
-        res.status(201).json({ success: true, data, notificationStatus: { queued: true } });
-        setImmediate(() => {
-            notifyChecklistEvent({
-                checklist: data,
-                eventType: "created",
-                senderUserId: req.body.senderUserId
-            }).catch(error => console.error("Checklist create notification error:", error));
+        res.status(201).json({ success: true, data: checklist, notificationStatus: { queued: true } });
+        setImmediate(async () => {
+            try {
+                const notificationChecklist = await populatePeople(Checklists.findById(checklist._id));
+                if (notificationChecklist) {
+                    await notifyChecklistEvent({
+                        checklist: notificationChecklist,
+                        eventType: "created",
+                        senderUserId: req.body.senderUserId
+                    });
+                }
+            } catch (error) {
+                console.error("Checklist create notification error:", error);
+            }
         });
     } catch (error) {
         console.error("Error creating checklist:", error);
@@ -262,39 +268,38 @@ const submitChecklistResponse = async (req, res) => {
         }
 
         const savedResponse = checklist.responses[checklist.responses.length - 1];
-        const notificationResults = await Promise.allSettled(recipients.map(recipient =>
-            ChecklistResponseNotification.create({
-                recipient: recipient._id,
-                checklistId: checklist._id,
-                responseId: savedResponse._id,
-                title: "Checklist response submitted",
-                message: `${savedResponse.submittedBy || "A team member"} submitted a response for "${checklist.taskName}". Response: ${response}${details ? ` Details: ${details}` : ""}`
-            })
-        ));
-        const failedNotifications = notificationResults.filter(result => result.status === "rejected");
-        failedNotifications.forEach(result => {
-            console.error("Checklist response notification error:", result.reason);
-        });
-
-        const emailNotification = await notifyChecklistEvent({
-            checklist,
-            eventType: normalizedStatus === "Completed" ? "completed" : "response",
-            actorName: savedResponse.submittedBy || "",
-            responseEntry: savedResponse,
-            customRecipients: recipients,
-            createInApp: true,
-            senderUserId: req.body.senderUserId
-        });
-
-        return res.status(201).json({
+        res.status(201).json({
             success: true,
             message: "Checklist response submitted.",
             data: savedResponse,
-            notificationStatus: {
-                recipients: recipients.length,
-                sent: notificationResults.length - failedNotifications.length,
-                failed: failedNotifications.length,
-                email: emailNotification?.email || null
+            notificationStatus: { queued: true }
+        });
+        setImmediate(async () => {
+            try {
+                const notificationResults = await Promise.allSettled(recipients.map(recipient =>
+                    ChecklistResponseNotification.create({
+                        recipient: recipient._id,
+                        checklistId: checklist._id,
+                        responseId: savedResponse._id,
+                        title: "Checklist response submitted",
+                        message: `${savedResponse.submittedBy || "A team member"} submitted a response for "${checklist.taskName}". Response: ${response}${details ? ` Details: ${details}` : ""}`
+                    })
+                ));
+                notificationResults
+                    .filter(result => result.status === "rejected")
+                    .forEach(result => console.error("Checklist response notification error:", result.reason));
+
+                await notifyChecklistEvent({
+                    checklist,
+                    eventType: normalizedStatus === "Completed" ? "completed" : "response",
+                    actorName: savedResponse.submittedBy || "",
+                    responseEntry: savedResponse,
+                    customRecipients: recipients,
+                    createInApp: true,
+                    senderUserId: req.body.senderUserId
+                });
+            } catch (error) {
+                console.error("Checklist response notification error:", error);
             }
         });
     } catch (error) {
@@ -1019,21 +1024,26 @@ const updateChecklist = async (req, res) => {
         if (!checklist) {
             return res.status(404).json({ success: false, message: "Checklist not found." });
         }
-        const data = await populatePeople(Checklists.findById(checklist._id));
-
         const assigneeChanged =
             String(previous.assignedTo || "") !== String(checklist.assignedTo || "") ||
             String(previous.auditor || "") !== String(checklist.auditor || "") ||
             String(previous.assignPC || "") !== String(checklist.assignPC || "");
 
-        res.status(200).json({ success: true, data, notificationStatus: { queued: true } });
-        setImmediate(() => {
-            notifyChecklistEvent({
-                checklist: data,
-                eventType: assigneeChanged ? "assigned" : "updated",
-                actorName: req.body.assignedBy || req.authUser?.name || "",
-                senderUserId: req.body.senderUserId
-            }).catch(error => console.error("Checklist update notification error:", error));
+        res.status(200).json({ success: true, data: checklist, notificationStatus: { queued: true } });
+        setImmediate(async () => {
+            try {
+                const notificationChecklist = await populatePeople(Checklists.findById(checklist._id));
+                if (notificationChecklist) {
+                    await notifyChecklistEvent({
+                        checklist: notificationChecklist,
+                        eventType: assigneeChanged ? "assigned" : "updated",
+                        actorName: req.body.assignedBy || req.authUser?.name || "",
+                        senderUserId: req.body.senderUserId
+                    });
+                }
+            } catch (error) {
+                console.error("Checklist update notification error:", error);
+            }
         });
     } catch (error) {
         console.error("Error updating checklist:", error);

@@ -148,6 +148,19 @@ const add = async (req, res) => {
             finalTaskId = await generateTaskId();
         }
 
+        const [relatedLeadData, assignedToData] = await Promise.all([
+            validatedLead
+                ? Leads.findById(validatedLead)
+                    .select("name phone email source interestedProduct status")
+                    .lean()
+                : null,
+            validatedAssignedTo
+                ? Users.findById(validatedAssignedTo)
+                    .select("name email designation department role image")
+                    .lean()
+                : null
+        ]);
+
         const task = await Tasks.create({
             taskId: finalTaskId,
             title: title.trim(),
@@ -168,20 +181,20 @@ const add = async (req, res) => {
             recurrence: recurrence || { enabled: false, frequency: "" }
         });
 
-        const populatedTask = await Tasks.findById(task._id)
-            .populate("relatedLead", "name phone email source interestedProduct status")
-            .populate("assignedTo", "name email designation department role image");
+        const taskData = task.toObject();
+        taskData.relatedLead = relatedLeadData;
+        taskData.assignedTo = assignedToData;
 
         res.status(201).json({
             success: true,
             message: "Task added successfully.",
-            data: populatedTask,
-            task: populatedTask
+            data: taskData,
+            task: taskData
         });
-        if (populatedTask?.assignedTo) {
+        if (taskData.assignedTo) {
             setImmediate(() => {
                 notifyTaskEvent({
-                    task: populatedTask,
+                    task: taskData,
                     eventType: "assigned",
                     senderUserId: req.body.senderUserId
                 }).catch(error => console.error("Task create notification error:", error));
@@ -391,39 +404,45 @@ const update = async (req, res) => {
         }
 
         await task.save();
-        if (!wasCompleted && isCompletedStatus(task.status)) {
-            if (task.checklistId) {
-                await notifyChecklistCompletion(task, req.body.senderUserId);
-            } else {
-                await notifyTaskEvent({
-                    task,
-                    eventType: "completed",
-                    senderUserId: req.body.senderUserId
-                });
-            }
-        }
+        const completionChanged = !wasCompleted && isCompletedStatus(task.status);
 
         const updated = await Tasks.findById(task._id)
             .populate("relatedLead", "name phone email source interestedProduct status")
             .populate("assignedTo", "name email designation department role image");
 
-        if (
+        const assigneeChanged = (
             updated?.assignedTo &&
             String(updated.assignedTo._id || updated.assignedTo) !== previousAssignedTo
-        ) {
-            await notifyTaskEvent({
-                task: updated,
-                eventType: "assigned",
-                senderUserId: req.body.senderUserId
-            });
-        }
+        );
 
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             message: "Task updated successfully.",
             data: updated,
             task: updated
         });
+        if (completionChanged) {
+            setImmediate(() => {
+                if (task.checklistId) {
+                    notifyChecklistCompletion(task, req.body.senderUserId);
+                } else {
+                    notifyTaskEvent({
+                        task,
+                        eventType: "completed",
+                        senderUserId: req.body.senderUserId
+                    }).catch(error => console.error("Task completion notification error:", error));
+                }
+            });
+        }
+        if (assigneeChanged) {
+            setImmediate(() => {
+                notifyTaskEvent({
+                    task: updated,
+                    eventType: "assigned",
+                    senderUserId: req.body.senderUserId
+                }).catch(error => console.error("Task assignment notification error:", error));
+            });
+        }
     } catch (error) {
         console.error("Error updating task:", error);
         return res.status(500).json({
@@ -468,28 +487,31 @@ const updateStatus = async (req, res) => {
         }
 
         await task.save();
-        if (!wasCompleted && isCompletedStatus(task.status)) {
-            if (task.checklistId) {
-                await notifyChecklistCompletion(task, req.body.senderUserId);
-            } else {
-                await notifyTaskEvent({
-                    task,
-                    eventType: "completed",
-                    senderUserId: req.body.senderUserId
-                });
-            }
-        }
+        const completionChanged = !wasCompleted && isCompletedStatus(task.status);
 
         const updated = await Tasks.findById(task._id)
             .populate("relatedLead", "name phone email source interestedProduct status")
             .populate("assignedTo", "name email designation department role image");
 
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             message: "Task status updated successfully.",
             data: updated,
             task: updated
         });
+        if (completionChanged) {
+            setImmediate(() => {
+                if (task.checklistId) {
+                    notifyChecklistCompletion(task, req.body.senderUserId);
+                } else {
+                    notifyTaskEvent({
+                        task,
+                        eventType: "completed",
+                        senderUserId: req.body.senderUserId
+                    }).catch(error => console.error("Task completion notification error:", error));
+                }
+            });
+        }
     } catch (error) {
         console.error("Error updating task status:", error);
         return res.status(500).json({

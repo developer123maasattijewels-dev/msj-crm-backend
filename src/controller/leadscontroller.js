@@ -159,23 +159,26 @@ const updateLeads = async (req, res) => {
             });
         }
 
-        if (
+        const shouldNotifyAssignee = (
             updates.assignedTo &&
             String(updates.assignedTo).trim() &&
             updates.assignedTo !== oldLead.assignedTo
-        ) {
-            await notifyLeadEvent({
-                lead: updatedLead,
-                senderUserId: req.user?._id
-            });
-        }
+        );
 
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             message: 'Lead updated successfully',
             lead: updatedLead,
             historyEntry: updatedLead.editHistory[updatedLead.editHistory.length - 1]
         });
+        if (shouldNotifyAssignee) {
+            setImmediate(() => {
+                notifyLeadEvent({
+                    lead: updatedLead,
+                    senderUserId: req.user?._id
+                }).catch(error => console.error("Lead update notification error:", error));
+            });
+        }
 
     } catch (error) {
         return res.status(500).json({

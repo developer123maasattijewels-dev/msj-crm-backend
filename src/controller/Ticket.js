@@ -319,23 +319,25 @@ const updateTicketStatus = async (req, res) => {
 
     await ticket.save();
 
-    const notificationStatus = oldStatus !== status
-      ? await notifyTicketEvent({
+    const statusChanged = oldStatus !== status;
+    res.status(200).json({
+      success: true,
+      message: `Status updated to ${status}.`,
+      ticket,
+      data: ticket,
+      notificationStatus: statusChanged ? { queued: true } : null,
+    });
+    if (statusChanged) {
+      setImmediate(() => {
+        notifyTicketEvent({
           ticket,
           eventType: 'status_updated',
           actorName: user,
           oldStatus,
           senderUserId: req.body.senderUserId,
-        })
-      : null;
-
-    return res.status(200).json({
-      success: true,
-      message: `Status updated to ${status}.`,
-      ticket,
-      data: ticket,
-      notificationStatus,
-    });
+        }).catch(error => console.error('Ticket status notification error:', error));
+      });
+    }
   } catch (error) {
     console.error('Update Ticket Status Error:', error);
     return res.status(500).json({
@@ -385,21 +387,22 @@ const addReply = async (req, res) => {
     ticket.replies.push(newReply);
     await ticket.save();
 
-    const notificationStatus = await notifyTicketEvent({
-      ticket,
-      eventType: 'reply',
-      actorName: user,
-      noteText: text.trim(),
-      senderUserId: req.body.senderUserId,
-    });
-
-    return res.status(200).json({
+    res.status(200).json({
       success: true,
       message: 'Note added to activity log.',
       reply: newReply,
       replies: ticket.replies,
       ticket,
-      notificationStatus,
+      notificationStatus: { queued: true },
+    });
+    setImmediate(() => {
+      notifyTicketEvent({
+        ticket,
+        eventType: 'reply',
+        actorName: user,
+        noteText: text.trim(),
+        senderUserId: req.body.senderUserId,
+      }).catch(error => console.error('Ticket reply notification error:', error));
     });
   } catch (error) {
     console.error('Add Ticket Reply Error:', error);
@@ -436,36 +439,42 @@ const updateTicket = async (req, res) => {
       { new: true, runValidators: true }
     );
 
+    let notification = null;
     if (
       updateData.assignee !== undefined &&
       updateData.assignee !== existingTicket.assignee &&
       updateData.assignee &&
       !/^unassigned$/i.test(updateData.assignee)
     ) {
-      await notifyTicketEvent({
-        ticket: updatedTicket,
+      notification = {
         eventType: 'assigned',
         actorName: req.body.updatedBy || 'Admin',
-        senderUserId: req.body.senderUserId,
-      });
+      };
     } else if (
       updateData.status !== undefined &&
       updateData.status !== existingTicket.status
     ) {
-      await notifyTicketEvent({
-        ticket: updatedTicket,
+      notification = {
         eventType: 'status_updated',
         actorName: req.body.updatedBy || 'Admin',
         oldStatus: existingTicket.status,
-        senderUserId: req.body.senderUserId,
-      });
+      };
     }
 
-    return res.status(200).json({
+    res.status(200).json({
       success: true,
       message: 'Ticket updated successfully.',
       ticket: updatedTicket,
     });
+    if (notification) {
+      setImmediate(() => {
+        notifyTicketEvent({
+          ticket: updatedTicket,
+          ...notification,
+          senderUserId: req.body.senderUserId,
+        }).catch(error => console.error('Ticket update notification error:', error));
+      });
+    }
   } catch (error) {
     console.error('Update Ticket Error:', error);
     return res.status(500).json({

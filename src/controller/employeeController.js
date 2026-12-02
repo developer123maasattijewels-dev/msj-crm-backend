@@ -420,37 +420,42 @@ exports.createEmployee = async (req, res) => {
             createdBy: actorUserId,
         });
 
-        if (normalized.candidateId) {
-            try {
-                const candidateUpdates = {
-                    hiringStatus: "Joined",
-                    "joining.employeeId": employee.employeeCode,
-                };
-                if (employee.dateOfJoining) {
-                    const parsedJoiningDate = new Date(`${employee.dateOfJoining}T00:00:00.000Z`);
-                    if (!Number.isNaN(parsedJoiningDate.getTime())) {
-                        candidateUpdates["joining.joiningDate"] = parsedJoiningDate;
-                    }
-                }
-                if (actorUserId) {
-                    candidateUpdates.lastUpdatedBy = actorUserId;
-                }
-                await Interview.findByIdAndUpdate(normalized.candidateId, { $set: candidateUpdates });
-            } catch (linkError) {
-                console.error("Candidate onboarding link update warning:", linkError.message);
-            }
-        }
-
-        await notifyEmployeeOnboarded({
-            employee,
-            eventType: "created",
-            senderUserId: actorUserId,
-        });
-
-        return res.status(201).json({
+        res.status(201).json({
             success: true,
             message: "Employee onboarded successfully.",
             data: serializeEmployee(employee),
+        });
+        setImmediate(async () => {
+            if (normalized.candidateId) {
+                try {
+                    const candidateUpdates = {
+                        hiringStatus: "Joined",
+                        "joining.employeeId": employee.employeeCode,
+                    };
+                    if (employee.dateOfJoining) {
+                        const parsedJoiningDate = new Date(`${employee.dateOfJoining}T00:00:00.000Z`);
+                        if (!Number.isNaN(parsedJoiningDate.getTime())) {
+                            candidateUpdates["joining.joiningDate"] = parsedJoiningDate;
+                        }
+                    }
+                    if (actorUserId) {
+                        candidateUpdates.lastUpdatedBy = actorUserId;
+                    }
+                    await Interview.findByIdAndUpdate(normalized.candidateId, { $set: candidateUpdates });
+                } catch (linkError) {
+                    console.error("Candidate onboarding link update warning:", linkError.message);
+                }
+            }
+
+            try {
+                await notifyEmployeeOnboarded({
+                    employee,
+                    eventType: "created",
+                    senderUserId: actorUserId,
+                });
+            } catch (error) {
+                console.error("Employee onboarding notification error:", error);
+            }
         });
     } catch (error) {
         await cleanupUploadedFiles(req);
@@ -704,16 +709,17 @@ exports.updateEmployeeStatus = async (req, res) => {
             { new: true, runValidators: true }
         );
 
-        await notifyEmployeeOnboarded({
-            employee: updated,
-            eventType: "updated",
-            senderUserId: actorUserId,
-        });
-
-        return res.status(200).json({
+        res.status(200).json({
             success: true,
             message: "Employee status & verification updated.",
             data: serializeEmployee(updated),
+        });
+        setImmediate(() => {
+            notifyEmployeeOnboarded({
+                employee: updated,
+                eventType: "updated",
+                senderUserId: actorUserId,
+            }).catch(error => console.error("Employee update notification error:", error));
         });
     } catch (error) {
         const statusCode =
