@@ -23,6 +23,11 @@ const partySchema = new mongoose.Schema(
             trim: true,
             lowercase: true,
         },
+        address: {
+            type: String,
+            trim: true,
+            default: '',
+        },
         accountantName: {
             type: String,
             required: true,
