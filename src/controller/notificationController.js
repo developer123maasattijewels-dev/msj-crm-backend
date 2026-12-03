@@ -206,10 +206,84 @@ const markAllAsRead = async (req, res) => {
         });
     }
 };
+const deleteNotification = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.isValidObjectId(id)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid notification ID"
+            });
+        }
+
+        const userId = req.authUser?._id;
+        if (!mongoose.isValidObjectId(userId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Valid userId is required"
+            });
+        }
+
+        let deleted = await Notification.findOneAndDelete({ _id: id, recipient: userId });
+        if (!deleted) {
+            deleted = await ChecklistResponseNotification.findOneAndDelete({ _id: id, recipient: userId });
+        }
+        if (!deleted) {
+            deleted = await ActivityNotification.findOneAndDelete({ _id: id, recipient: userId });
+        }
+
+        if (!deleted) {
+            return res.status(404).json({
+                success: false,
+                message: "Notification not found"
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Notification deleted successfully"
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
+};
+
+const clearAllNotifications = async (req, res) => {
+    try {
+        const userId = req.authUser?._id;
+        if (!mongoose.isValidObjectId(userId)) {
+            return res.status(400).json({
+                success: false,
+                message: "Valid userId is required"
+            });
+        }
+
+        await Promise.all([
+            Notification.deleteMany({ recipient: userId }),
+            ChecklistResponseNotification.deleteMany({ recipient: userId }),
+            ActivityNotification.deleteMany({ recipient: userId })
+        ]);
+
+        return res.status(200).json({
+            success: true,
+            message: "All notifications cleared"
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
+};
+
 module.exports = {
     createNotification,
     getNotifications,
     markAsRead,
     markAllAsRead,
-
+    deleteNotification,
+    clearAllNotifications
 };
