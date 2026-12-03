@@ -24,8 +24,7 @@ const orderRoutes = require('./src/routes/orders')
 const followupRoutes = require('./src/routes/followups')
 const employeeRoutes = require('./src/routes/employeeRoutes')
 const userActivityRoutes = require('./src/routes/userActivityRoutes')
-const accountsRoutes = require('./src/routes/accountsRoutes')
-const dispatchRoutes = require('./src/routes/dispatchRoutes')
+
 const partyRoutes = require('./src/routes/partyRoutes')
 
 const app = express()
@@ -55,8 +54,7 @@ app.use('/followup' , followupRoutes)
 app.use('/employee', employeeRoutes)
 app.use('/employees', employeeRoutes)
 app.use('/activity', userActivityRoutes)
-app.use('/accounts', accountsRoutes)
-app.use('/dispatch', dispatchRoutes)
+
 app.use('/parties', partyRoutes)
 
 const server = http.createServer(app)
