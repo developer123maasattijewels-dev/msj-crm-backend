@@ -1,6 +1,7 @@
 const express = require('express');
 const authenticateUser = require('../middleware/authenticateUser');
 const requireAdmin = require('../middleware/requireAdmin');
+const requireModuleAccess = require('../middleware/requireModuleAccess');
 const {
     add,
     get,
@@ -24,28 +25,28 @@ const {
 const router = express.Router();
 
 router.post('/login', login);
-router.post('/add', add);
+router.post('/add', authenticateUser, requireModuleAccess('users', 'create'), add);
 router.post('/register', registerAdmin);
-router.post('/admin/register', registerAdmin);
+router.post('/admin/register', requireAdmin, registerAdmin);
 router.post('/admin/login', loginAdmin);
 
-router.get('/email-profile', getEmailProfile);
-router.put('/email-profile', authenticateUser, requireEmailProfileAccess, updateEmailProfile);
-router.post('/email-profile/test', authenticateUser, requireEmailProfileAccess, testEmailProfile);
+router.get('/email-profile', authenticateUser, requireModuleAccess('settings', 'view'), getEmailProfile);
+router.put('/email-profile', authenticateUser, requireModuleAccess('settings', 'edit'), requireEmailProfileAccess, updateEmailProfile);
+router.post('/email-profile/test', authenticateUser, requireModuleAccess('settings', 'edit'), requireEmailProfileAccess, testEmailProfile);
 
 router.post('/presence/heartbeat', authenticateUser, updatePresence);
 router.post('/presence/offline', authenticateUser, markOffline);
 router.get('/presence/active', requireAdmin, getActivePresence);
 
-router.get('/', get);
-router.get('/users', get);
-router.get('/profile/:id', getByid);
-router.get('/users/:id', getByid);
-router.get('/:id', getByid);
-router.delete('/deleteuser/:id', deleteUsers);
-router.delete('/:id', deleteUsers);
-router.put('/profile/:id', update);
-router.put('/updateuser/:id', update);
-router.put('/:id', update);
+router.get('/', authenticateUser, requireModuleAccess('users', 'view'), get);
+router.get('/users', authenticateUser, requireModuleAccess('users', 'view'), get);
+router.get('/profile/:id', authenticateUser, requireModuleAccess('users', 'view'), getByid);
+router.get('/users/:id', authenticateUser, requireModuleAccess('users', 'view'), getByid);
+router.get('/:id', authenticateUser, requireModuleAccess('users', 'view'), getByid);
+router.delete('/deleteuser/:id', authenticateUser, requireModuleAccess('users', 'delete'), deleteUsers);
+router.delete('/:id', authenticateUser, requireModuleAccess('users', 'delete'), deleteUsers);
+router.put('/profile/:id', authenticateUser, requireModuleAccess('users', 'edit'), update);
+router.put('/updateuser/:id', authenticateUser, requireModuleAccess('users', 'edit'), update);
+router.put('/:id', authenticateUser, requireModuleAccess('users', 'edit'), update);
 
 module.exports = router;

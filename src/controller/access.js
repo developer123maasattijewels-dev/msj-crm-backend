@@ -46,8 +46,7 @@ const assignAccess = async (req, res) => {
             });
         }
 
-        const isUserAdmin = req.authUser?.role?.toLowerCase() === "admin";
-        if (!isUserAdmin && req.authUser?._id?.toString() !== userId) {
+        if (req.authUser?.role?.toLowerCase() !== "admin") {
             return res.status(403).json({
                 success: false,
                 message: "Only administrators can assign permissions."
@@ -202,6 +201,14 @@ const getUserAccess = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "Invalid user ID"
+            });
+        }
+
+        const isAdmin = req.authUser?.role?.toLowerCase() === "admin";
+        if (!isAdmin && req.authUser?._id?.toString() !== userId) {
+            return res.status(403).json({
+                success: false,
+                message: "You can only view your own permissions."
             });
         }
 

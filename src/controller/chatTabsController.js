@@ -6,6 +6,8 @@ const jwt = require('jsonwebtoken');
 
 // Helper to resolve authenticated user from Bearer Token or request headers
 const resolveAuthUser = async (req) => {
+    if (req.authUser) return req.authUser;
+
     try {
         let userId = null;
         let role = null;

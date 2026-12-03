@@ -2,10 +2,11 @@
 const mongoose = require('mongoose');
 const FollowUp = require('../models/followups');
 const { notifyFollowUpEvent } = require('../comman/notificationService');
+const FOLLOW_UP_TYPES = ['client', 'sales', 'excel', 'meeting', 'daily'];
 
 const getActorContext = (req) => {
-  const userId = String(req.authUser?._id || req.headers['x-user-id'] || '').trim();
-  const role = String(req.authUser?.role || req.headers['x-user-role'] || '').trim().toLowerCase();
+  const userId = String(req.authUser?._id || '').trim();
+  const role = String(req.authUser?.role || '').trim().toLowerCase();
   const isAdmin = ['admin', 'superadmin', 'owner'].includes(role);
   const validUserId = mongoose.Types.ObjectId.isValid(userId) ? userId : null;
   return { userId: validUserId, role, isAdmin };
@@ -21,6 +22,22 @@ const canAccessDailyFollowUp = (followUp, actor) => {
       ? String(followUp.createdBy)
       : '';
   return creatorId === actor.userId;
+};
+
+const getPermittedFollowUpTypes = (req) => {
+  const permissions = req.moduleAccessRecords || [];
+  const parent = permissions.find((access) => access.resourceKey === 'followups');
+  return FOLLOW_UP_TYPES.filter((type) => {
+    const child = permissions.find((access) => access.resourceKey === `followups-${type}`);
+    const effectivePermissions = child ? child.permissions : parent?.permissions;
+    return effectivePermissions?.includes('view');
+  });
+};
+
+const canViewFollowUpType = (followUpType, req, actor) => {
+  if (actor.isAdmin) return true;
+  const permittedTypes = getPermittedFollowUpTypes(req);
+  return !permittedTypes || permittedTypes.includes(followUpType);
 };
 
 
@@ -42,7 +59,18 @@ exports.createFollowUp = async (req, res) => {
       });
     }
 
-    const followUp = await FollowUp.create(data);
+    const actor = getActorContext(req);
+    if (!actor.userId) {
+      return res.status(401).json({
+        success: false,
+        message: 'A valid authenticated user is required to create a follow-up.'
+      });
+    }
+
+    const followUp = await FollowUp.create({
+      ...data,
+      createdBy: actor.userId
+    });
 
     notifyFollowUpEvent({
       followUp,
@@ -86,6 +114,18 @@ exports.getFollowUps = async (req, res) => {
 
     const actor = getActorContext(req);
     const andConditions = [];
+
+    const permittedTypes = getPermittedFollowUpTypes(req);
+    if (!actor.isAdmin && permittedTypes) {
+      if (followUpType && !permittedTypes.includes(followUpType)) {
+        return res.status(403).json({
+          success: false,
+          message: 'You do not have permission to view this follow-up type.'
+        });
+      }
+
+      filter.followUpType = followUpType || { $in: permittedTypes };
+    }
 
     if (followUpType) filter.followUpType = followUpType;
     if (createdBy) filter.createdBy = createdBy;
@@ -234,6 +274,12 @@ exports.getFollowUpById = async (req, res) => {
         message: 'Only admin or the creator can view this daily working record'
       });
     }
+    if (!canViewFollowUpType(followUp.followUpType, req, getActorContext(req))) {
+      return res.status(403).json({
+        success: false,
+        message: 'You do not have permission to view this follow-up type.'
+      });
+    }
 
     res.status(200).json({
       success: true,
@@ -289,6 +335,16 @@ exports.updateFollowUp = async (req, res) => {
       return res.status(403).json({
         success: false,
         message: 'Only admin or the creator can update this daily working record'
+      });
+    }
+    if (
+      (Object.prototype.hasOwnProperty.call(data, 'createdBy') &&
+        String(data.createdBy) !== String(existing.createdBy)) ||
+      (data.followUpType !== undefined && data.followUpType !== existing.followUpType)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: 'Follow-up owner and type cannot be changed.'
       });
     }
 

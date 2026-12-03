@@ -1,5 +1,7 @@
 const express = require('express');
 const router = express.Router();
+const authenticateUser = require('../middleware/authenticateUser');
+const requireModuleAccess = require('../middleware/requireModuleAccess');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
@@ -38,18 +40,20 @@ const upload = multer({
     limits: { fileSize: 25 * 1024 * 1024 } // 25 MB max
 });
 
+router.use(authenticateUser);
+
 // Message Endpoints
-router.get('/:conversationId', getMessages);
-router.get('/conversation/:conversationId', getMessages);
-router.post('/send', sendMessage);
-router.post('/upload', upload.single('file'), uploadAttachment);
-router.patch('/read/:conversationId', markMessagesAsRead);
-router.delete('/clear/:conversationId', clearConversationMessages);
+router.get('/:conversationId', requireModuleAccess('chats', 'view'), getMessages);
+router.get('/conversation/:conversationId', requireModuleAccess('chats', 'view'), getMessages);
+router.post('/send', requireModuleAccess('chats', 'create'), sendMessage);
+router.post('/upload', requireModuleAccess('chats', 'create'), upload.single('file'), uploadAttachment);
+router.patch('/read/:conversationId', requireModuleAccess('chats', 'view'), markMessagesAsRead);
+router.delete('/clear/:conversationId', requireModuleAccess('chats', 'delete'), clearConversationMessages);
 
 // WhatsApp style message actions
-router.patch('/edit/:messageId', editMessage);
-router.delete('/:messageId', deleteMessage);
-router.post('/react/:messageId', reactToMessage);
+router.patch('/edit/:messageId', requireModuleAccess('chats', 'edit'), editMessage);
+router.delete('/:messageId', requireModuleAccess('chats', 'delete'), deleteMessage);
+router.post('/react/:messageId', requireModuleAccess('chats', 'edit'), reactToMessage);
 
 module.exports = router;
 

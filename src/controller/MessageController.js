@@ -7,6 +7,8 @@ const { notifyChatMessage } = require('../comman/notificationService');
 
 // Helper to resolve authenticated user if token or headers are present
 const resolveAuthUser = async (req) => {
+    if (req.authUser) return req.authUser;
+
     try {
         let userId = null;
         let role = null;

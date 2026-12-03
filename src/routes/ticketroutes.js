@@ -12,33 +12,36 @@ const {
 } = require('../controller/Ticket');
 
 const router = express.Router();
+const authenticateUser = require('../middleware/authenticateUser');
+const requireModuleAccess = require('../middleware/requireModuleAccess');
+router.use(authenticateUser);
 
 // Create Ticket
-router.post('/create', createTicket);
-router.post('/add', createTicket);
-router.post('/import-excel', importTicketsFromExcel);
+router.post('/create', requireModuleAccess('tickets', 'create'), createTicket);
+router.post('/add', requireModuleAccess('tickets', 'create'), createTicket);
+router.post('/import-excel', requireModuleAccess('tickets', 'create'), importTicketsFromExcel);
 
 // Get All Tickets (supports query parameters: search, status, priority, type, department, page, limit)
-router.get('/get', getAllTickets);
-router.get('/all', getAllTickets);
-router.get('/', getAllTickets);
+router.get('/get', requireModuleAccess('tickets', 'view'), getAllTickets);
+router.get('/all', requireModuleAccess('tickets', 'view'), getAllTickets);
+router.get('/', requireModuleAccess('tickets', 'view'), getAllTickets);
 
 // Get Single Ticket by ID or ticketNumber
-router.get('/get/:id', getTicketById);
+router.get('/get/:id', requireModuleAccess('tickets', 'view'), getTicketById);
 
 // Update Status
-router.put('/status/:id', updateTicketStatus);
-router.patch('/status/:id', updateTicketStatus);
+router.put('/status/:id', requireModuleAccess('tickets', 'edit'), updateTicketStatus);
+router.patch('/status/:id', requireModuleAccess('tickets', 'edit'), updateTicketStatus);
 
 // Add Activity Log / Reply Note
-router.post('/reply/:id', addReply);
+router.post('/reply/:id', requireModuleAccess('tickets', 'edit'), addReply);
 
 // Update Ticket Details
-router.put('/update/:id', updateTicket);
+router.put('/update/:id', requireModuleAccess('tickets', 'edit'), updateTicket);
 
 // Delete Ticket
-router.delete('/delete/:id', deleteTicket);
+router.delete('/delete/:id', requireModuleAccess('tickets', 'delete'), deleteTicket);
 
-router.post('/demand/create', createDemandTicket);
+router.post('/demand/create', requireModuleAccess('tickets', 'create'), createDemandTicket);
 
 module.exports = router;

@@ -4,6 +4,8 @@ const fs = require("fs");
 const path = require("path");
 const multer = require("multer");
 const { randomUUID } = require("crypto");
+const authenticateUser = require("../middleware/authenticateUser");
+const requireModuleAccess = require("../middleware/requireModuleAccess");
 const {
     createInterview,
     getAllInterviews,
@@ -12,6 +14,7 @@ const {
     deleteInterview,
 } = require("../controller/interview");
 const router = express.Router();
+router.use(authenticateUser);
 
 const uploadDirectory = path.resolve(__dirname, "../../public/Uploads");
 fs.mkdirSync(uploadDirectory, { recursive: true });
@@ -55,18 +58,18 @@ const handleResumeUpload = (req, res, next) => {
 };
 
 // Candidate registration and dashboard
-router.post("/add", handleResumeUpload, createInterview);
-router.get("/candidate/:id", getInterviewById);
-router.patch("/candidate/:id", handleResumeUpload, updateInterview);
-router.put("/candidate/:id", handleResumeUpload, updateInterview);
-router.delete("/candidate/:id", deleteInterview);
-router.get("/", getAllInterviews);
+router.post("/add", requireModuleAccess("hr-hiring", "create"), handleResumeUpload, createInterview);
+router.get("/candidate/:id", requireModuleAccess("hr-hiring", "view"), getInterviewById);
+router.patch("/candidate/:id", requireModuleAccess("hr-hiring", "edit"), handleResumeUpload, updateInterview);
+router.put("/candidate/:id", requireModuleAccess("hr-hiring", "edit"), handleResumeUpload, updateInterview);
+router.delete("/candidate/:id", requireModuleAccess("hr-hiring", "delete"), deleteInterview);
+router.get("/", requireModuleAccess("hr-hiring", "view"), getAllInterviews);
 
 // Individual candidate aliases
-router.get("/:id", getInterviewById);
-router.put("/:id", handleResumeUpload, updateInterview);
-router.patch("/:id", handleResumeUpload, updateInterview);
-router.delete("/:id", deleteInterview);
+router.get("/:id", requireModuleAccess("hr-hiring", "view"), getInterviewById);
+router.put("/:id", requireModuleAccess("hr-hiring", "edit"), handleResumeUpload, updateInterview);
+router.patch("/:id", requireModuleAccess("hr-hiring", "edit"), handleResumeUpload, updateInterview);
+router.delete("/:id", requireModuleAccess("hr-hiring", "delete"), deleteInterview);
 
 // // Hiring workflow
 // router.patch("/:id/stage", updateHiringStage);

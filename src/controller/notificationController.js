@@ -48,7 +48,7 @@ const createNotification = async (req, res) => {
 
 const getNotifications = async (req, res) => {
     try {
-        const userId = req.query.userId;
+        const userId = req.authUser?._id;
         if (!mongoose.isValidObjectId(userId)) {
             return res.status(400).json({
                 success: false,
@@ -114,7 +114,7 @@ const markAsRead = async (req, res) => {
             });
         }
 
-        const userId = req.user?._id || req.query.userId;
+        const userId = req.authUser?._id;
         if (!mongoose.isValidObjectId(userId)) {
             return res.status(400).json({
                 success: false,
@@ -171,7 +171,7 @@ const markAsRead = async (req, res) => {
 
 const markAllAsRead = async (req, res) => {
     try {
-        const userId = req.user?._id || req.query.userId;
+        const userId = req.authUser?._id;
         if (!mongoose.isValidObjectId(userId)) {
             return res.status(400).json({
                 success: false,

@@ -1,6 +1,8 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
+const authenticateUser = require('../middleware/authenticateUser');
+const requireModuleAccess = require('../middleware/requireModuleAccess');
 
 const {
     createOrderForm,
@@ -30,24 +32,26 @@ const upload = multer({
     }
 });
 
+router.use(authenticateUser);
+
 // Order Form Template Routes (must be declared before /:id)
-router.post('/forms', createOrderForm);
-router.get('/forms', getOrderForms);
-router.get('/forms/:id', getOrderFormById);
-router.put('/forms/:id', updateOrderForm);
-router.delete('/forms/:id', deleteOrderForm);
+router.post('/forms', requireModuleAccess('order-forms', 'create'), createOrderForm);
+router.get('/forms', requireModuleAccess(['order-forms', 'orders'], 'view'), getOrderForms);
+router.get('/forms/:id', requireModuleAccess(['order-forms', 'orders'], 'view'), getOrderFormById);
+router.put('/forms/:id', requireModuleAccess('order-forms', 'edit'), updateOrderForm);
+router.delete('/forms/:id', requireModuleAccess('order-forms', 'delete'), deleteOrderForm);
 
 // Orders Routes
-router.get('/next-id', getNextOrderId);
-router.post('/add', createOrder);
-router.post('/import-excel', upload.single('file'), importOrdersExcel);
-router.get('/export-excel', exportOrdersExcel);
-router.post('/export-excel', exportOrdersExcel);
-router.get('/', getOrders);
-router.get('/:id', getOrderById);
-router.put('/:id', updateOrder);
-router.put('/:id/inventory', verifyInventory);
-router.post('/:id/inventory-verify', verifyInventory);
-router.delete('/:id', deleteOrder);
+router.get('/next-id', requireModuleAccess('orders', 'view'), getNextOrderId);
+router.post('/add', requireModuleAccess('orders', 'create'), createOrder);
+router.post('/import-excel', requireModuleAccess('orders', 'create'), upload.single('file'), importOrdersExcel);
+router.get('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
+router.post('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
+router.get('/', requireModuleAccess('orders', 'view'), getOrders);
+router.get('/:id', requireModuleAccess(['orders', 'orders-view'], 'view'), getOrderById);
+router.put('/:id', requireModuleAccess(['orders', 'orders-view'], 'edit'), updateOrder);
+router.put('/:id/inventory', requireModuleAccess(['order-inventory', 'inventory', 'orders'], ['edit', 'approve']), verifyInventory);
+router.post('/:id/inventory-verify', requireModuleAccess(['order-inventory', 'inventory', 'orders'], ['edit', 'approve']), verifyInventory);
+router.delete('/:id', requireModuleAccess(['orders', 'orders-view'], 'delete'), deleteOrder);
 
 module.exports = router;

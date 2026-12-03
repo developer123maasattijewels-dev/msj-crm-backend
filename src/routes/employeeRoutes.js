@@ -3,6 +3,8 @@ const fs = require("fs");
 const path = require("path");
 const multer = require("multer");
 const { randomUUID } = require("crypto");
+const authenticateUser = require("../middleware/authenticateUser");
+const requireModuleAccess = require("../middleware/requireModuleAccess");
 const {
     createEmployee,
     getAllEmployees,
@@ -14,6 +16,7 @@ const {
 } = require("../controller/employeeController");
 
 const router = express.Router();
+router.use(authenticateUser);
 
 const uploadDirectory = path.resolve(__dirname, "../../public/Uploads");
 fs.mkdirSync(uploadDirectory, { recursive: true });
@@ -64,16 +67,16 @@ const handleEmployeeUploads = (req, res, next) => {
     });
 };
 
-router.post("/add", handleEmployeeUploads, createEmployee);
-router.post("/", handleEmployeeUploads, createEmployee);
-router.get("/stats", getEmployeeStats);
-router.get("/all", getAllEmployees);
-router.get("/get", getAllEmployees);
-router.get("/", getAllEmployees);
-router.get("/:id", getEmployeeById);
-router.put("/:id", handleEmployeeUploads, updateEmployee);
-router.patch("/:id/status", updateEmployeeStatus);
-router.patch("/:id", handleEmployeeUploads, updateEmployee);
-router.delete("/:id", deleteEmployee);
+router.post("/add", requireModuleAccess("hr-onboarding", "create"), handleEmployeeUploads, createEmployee);
+router.post("/", requireModuleAccess("hr-onboarding", "create"), handleEmployeeUploads, createEmployee);
+router.get("/stats", requireModuleAccess("hr-onboarding", "view"), getEmployeeStats);
+router.get("/all", requireModuleAccess("hr-onboarding", "view"), getAllEmployees);
+router.get("/get", requireModuleAccess("hr-onboarding", "view"), getAllEmployees);
+router.get("/", requireModuleAccess("hr-onboarding", "view"), getAllEmployees);
+router.get("/:id", requireModuleAccess("hr-onboarding", "view"), getEmployeeById);
+router.put("/:id", requireModuleAccess("hr-onboarding", "edit"), handleEmployeeUploads, updateEmployee);
+router.patch("/:id/status", requireModuleAccess("hr-onboarding", "edit"), updateEmployeeStatus);
+router.patch("/:id", requireModuleAccess("hr-onboarding", "edit"), handleEmployeeUploads, updateEmployee);
+router.delete("/:id", requireModuleAccess("hr-onboarding", "delete"), deleteEmployee);
 
 module.exports = router;

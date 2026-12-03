@@ -9,8 +9,11 @@ const {
     deleteChecklist
 } = require("../controller/checklistController");
 const multer = require("multer");
+const authenticateUser = require("../middleware/authenticateUser");
+const requireModuleAccess = require("../middleware/requireModuleAccess");
 
 const router = express.Router();
+router.use(authenticateUser);
 const upload = multer({
     storage: multer.memoryStorage(),
     limits: { fileSize: 5 * 1024 * 1024 },
@@ -34,12 +37,12 @@ const handleExcelUpload = (req, res, next) => {
     });
 };
 
-router.post("/", addChecklist);
-router.post("/import-excel", handleExcelUpload, importChecklistsExcel);
-router.post("/:id/responses", submitChecklistResponse);
-router.get("/", getChecklists);
-router.get("/:id", getChecklistById);
-router.put("/:id", updateChecklist);
-router.delete("/:id", deleteChecklist);
+router.post("/", requireModuleAccess("checklists", "create"), addChecklist);
+router.post("/import-excel", requireModuleAccess("checklists", "create"), handleExcelUpload, importChecklistsExcel);
+router.post("/:id/responses", requireModuleAccess("checklists", "edit"), submitChecklistResponse);
+router.get("/", requireModuleAccess("checklists", "view"), getChecklists);
+router.get("/:id", requireModuleAccess("checklists", "view"), getChecklistById);
+router.put("/:id", requireModuleAccess("checklists", "edit"), updateChecklist);
+router.delete("/:id", requireModuleAccess("checklists", "delete"), deleteChecklist);
 
 module.exports = router;

@@ -40,6 +40,15 @@ const add = async (req, res) => {
                 message: 'All required fields must be provided.'
             });
         }
+        if (
+            req.authUser?.role?.toLowerCase() !== "admin" &&
+            ["admin", "superadmin", "owner"].includes(String(role).trim().toLowerCase())
+        ) {
+            return res.status(403).json({
+                success: false,
+                message: "Only administrators can create administrator accounts."
+            });
+        }
         const existingUser = await Users.findOne({
             email: email.trim().toLowerCase()
         });
@@ -139,6 +148,13 @@ const update = async (req, res) => {
             if (Object.prototype.hasOwnProperty.call(req.body, field)) {
                 updates[field] = req.body[field];
             }
+        }
+
+        if (updates.role !== undefined && req.authUser?.role?.toLowerCase() !== "admin") {
+            return res.status(403).json({
+                success: false,
+                message: "Only administrators can change user roles."
+            });
         }
 
         if (req.body.clearAppPassword === true) {
@@ -247,6 +263,29 @@ const update = async (req, res) => {
 const deleteUsers = async (req, res) => {
     try {
         const { id } = req.params;
+
+        const existingUser = await Users.findById(id);
+        if (!existingUser) {
+            return res.status(404).json({
+                success: false,
+                message: 'User not found.'
+            });
+        }
+        if (
+            existingUser.role?.toLowerCase() === 'admin' &&
+            req.authUser?.role?.toLowerCase() !== 'admin'
+        ) {
+            return res.status(403).json({
+                success: false,
+                message: 'Only administrators can delete administrator accounts.'
+            });
+        }
+        if (req.authUser?._id?.toString() === existingUser._id.toString()) {
+            return res.status(400).json({
+                success: false,
+                message: 'You cannot delete your own account.'
+            });
+        }
 
         const user = await Users.findByIdAndDelete(id);
 
@@ -365,6 +404,21 @@ const login = async (req, res) => {
 
 const registerAdmin = async (req, res) => {
     try {
+        if (!process.env.JWT_SECRET) {
+            return res.status(500).json({
+                success: false,
+                message: 'Server authentication is not configured. Set JWT_SECRET.'
+            });
+        }
+
+        const isAuthenticatedAdmin = req.authUser?.role?.toLowerCase() === 'admin';
+        if (!isAuthenticatedAdmin && await Users.exists({})) {
+            return res.status(403).json({
+                success: false,
+                message: 'Administrator registration is only available during initial setup.'
+            });
+        }
+
         const {
             name,
             email,
@@ -408,7 +462,7 @@ const registerAdmin = async (req, res) => {
 
         const token = jwt.sign(
             { id: adminUser._id.toString(), role: 'Admin' },
-            process.env.JWT_SECRET || 'msj_secret_fallback',
+            process.env.JWT_SECRET,
             { expiresIn: '7d' }
         );
 

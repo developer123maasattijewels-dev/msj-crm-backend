@@ -69,7 +69,7 @@ const sidebarModules = [
         parentKey: "followups",
         group: "Sales & CRM",
         showInSidebar: false,
-        actions: ["view", "create", "edit", "delete"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Client calls, new order follow-ups, payment reminders and complaints"
     },
     {
@@ -79,7 +79,7 @@ const sidebarModules = [
         parentKey: "followups",
         group: "Sales & CRM",
         showInSidebar: false,
-        actions: ["view", "create", "edit", "delete"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Sales team activity tracking, targets and performance status"
     },
     {
@@ -89,7 +89,7 @@ const sidebarModules = [
         parentKey: "followups",
         group: "Sales & CRM",
         showInSidebar: false,
-        actions: ["view", "create", "edit", "delete"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Excel data entry, cleaning, import/export and report preparation tasks"
     },
     {
@@ -99,7 +99,7 @@ const sidebarModules = [
         parentKey: "followups",
         group: "Sales & CRM",
         showInSidebar: false,
-        actions: ["view", "create", "edit", "delete"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Daily, weekly and management meetings, agendas and action points"
     },
     {
@@ -109,7 +109,7 @@ const sidebarModules = [
         parentKey: "followups",
         group: "Sales & CRM",
         showInSidebar: false,
-        actions: ["view", "create", "edit", "delete"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Private daily work logs (visible only to Admin and the creator)"
     },
 
@@ -190,7 +190,7 @@ const sidebarModules = [
         parentKey: "payment",
         group: "Sales & CRM",
         showInSidebar: false,
-        actions: ["view", "create", "export"],
+        actions: ["view", "create", "delete", "export"],
         description: "View client balances and article accounts, receive payments and export receipt history"
     },
     {
@@ -200,7 +200,7 @@ const sidebarModules = [
         parentKey: "payment",
         group: "Sales & CRM",
         showInSidebar: false,
-        actions: ["view", "create", "edit", "export"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Create order dispatch tracking and update courier details, client feedback, issues and follow-ups"
     },
 
@@ -222,7 +222,7 @@ const sidebarModules = [
         route: "/tasks",
         group: "Management",
         showInSidebar: true,
-        actions: ["view", "create", "edit", "delete", "approve"],
+        actions: ["view", "create", "edit", "delete", "approve", "export"],
         description: "Internal staff task delegation, deadlines, status and priority tracking"
     },
 
@@ -233,7 +233,7 @@ const sidebarModules = [
         route: "/checklists",
         group: "Management",
         showInSidebar: true,
-        actions: ["view", "create", "edit", "delete"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Store opening/closing procedures, security checks and daily audits"
     },
 
@@ -310,6 +310,15 @@ const sidebarModules = [
         actions: ["view", "export"],
         description: "Sales analytics, financial turnover, stock reports and audit logs"
     },
+    {
+        key: "user-activity",
+        name: "User Activity",
+        route: "/activity",
+        group: "System",
+        showInSidebar: true,
+        actions: ["view", "export"],
+        description: "View team page activity and export daily activity reports"
+    },
 
     // TICKETS
     {
@@ -318,7 +327,7 @@ const sidebarModules = [
         route: "/tickets",
         group: "Management",
         showInSidebar: true,
-        actions: ["view", "create", "edit", "delete"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Stock demand slips, vendor tickets, support issues and purchase orders"
     },
 
@@ -329,7 +338,7 @@ const sidebarModules = [
         route: "/chats",
         group: "Management",
         showInSidebar: true,
-        actions: ["view", "create", "delete", "export"],
+        actions: ["view", "create", "edit", "delete", "export"],
         description: "Client conversations, team internal messaging, quotations and document sharing"
     },
 
