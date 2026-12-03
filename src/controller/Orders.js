@@ -64,22 +64,32 @@ const resolveWorkflowStage = (order) => {
     return 'pending_inventory';
 };
 
+const isJobCardDepartment = (dept = '') => {
+    const d = normalizeStr(dept);
+    const jcTokens = ['pc', 'production', 'casting', 'workshop', 'manufacturing', 'job card', 'jobcard'];
+    return jcTokens.some(t => d === t || d.split(/\s+/).includes(t) || d.includes('job card') || d.includes('jobcard'));
+};
+
+const isInventoryDepartment = (dept = '') => {
+    const d = normalizeStr(dept);
+    const invTokens = ['inventory', 'stores', 'store', 'bullion', 'vault', 'stock'];
+    return invTokens.some(t => d.includes(t));
+};
+
 const isInventoryUser = (user, accessRecords = []) => {
     const dept = normalizeStr(user?.department);
-    const invTokens = ['inventory', 'stores', 'store', 'bullion', 'vault', 'stock'];
-    if (invTokens.some(t => dept.includes(t))) return true;
+    if (isInventoryDepartment(dept)) return true;
+    if (isJobCardDepartment(dept)) return false;
     return accessRecords.some(
         r => ['order-inventory', 'inventory'].includes(r.resourceKey) &&
-            r.permissions?.some(p => ['view', 'edit', 'approve'].includes(p))
+            r.permissions?.some(p => ['edit', 'approve'].includes(p))
     );
 };
 
 const isJobCardUser = (user, accessRecords = []) => {
     const dept = normalizeStr(user?.department);
-    const jcTokens = ['pc', 'production', 'casting', 'workshop', 'manufacturing', 'job card', 'jobcard'];
-    if (jcTokens.some(t => dept === t || dept.split(/\s+/).includes(t) || dept.includes('job card') || dept.includes('jobcard'))) {
-        return true;
-    }
+    if (isJobCardDepartment(dept)) return true;
+    if (isInventoryDepartment(dept)) return false;
     return accessRecords.some(
         r => r.resourceKey === 'orders' && r.permissions?.includes('approve')
     );
