@@ -98,6 +98,59 @@ const orderSchema = new mongoose.Schema(
             default: () => ({})
         },
 
+        workflowStage: {
+            type: String,
+            enum: ['pending_inventory', 'pending_jobcard', 'completed'],
+            default: 'pending_inventory'
+        },
+
+        inventoryCategory: {
+            type: String,
+            default: '',
+            trim: true
+        },
+
+        jobCardCategory: {
+            type: String,
+            default: '',
+            trim: true
+        },
+
+        crmName: {
+            type: String,
+            default: '',
+            trim: true
+        },
+
+        crmEmail: {
+            type: String,
+            default: '',
+            trim: true,
+            lowercase: true
+        },
+
+        jobCardNo: {
+            type: String,
+            default: '',
+            trim: true
+        },
+
+        jobCardDate: {
+            type: String,
+            default: ''
+        },
+
+        jobCardCreatedBy: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'User',
+            default: null
+        },
+
+        jobCardCreatedAt: {
+            type: Date,
+            default: null
+        },
+
         payment: {
             type: String,
             default: 'Pending'

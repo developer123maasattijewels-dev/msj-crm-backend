@@ -38,7 +38,9 @@ const activityNotificationSchema = new mongoose.Schema(
                 'employee_updated',
                 'chat_message',
                 'order_created',
-                'order_inventory_verified'
+                'order_crm_assigned',
+                'order_inventory_verified',
+                'order_jobcard_created'
             ],
             required: true
         },

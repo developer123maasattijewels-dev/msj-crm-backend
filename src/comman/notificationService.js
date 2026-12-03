@@ -95,6 +95,21 @@ const findUsersByDepartment = async (departmentName) => {
     return allUsers.filter((user) => departmentsMatch(target, user.department));
 };
 
+const normalizeCategoryValue = (value) =>
+    String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
+
+const findUsersByDepartmentAndCategory = async (departmentName, categoryName = "") => {
+    const deptUsers = await findUsersByDepartment(departmentName);
+    const cat = normalizeCategoryValue(categoryName);
+    if (!cat || cat === "all" || cat === "any") {
+        return deptUsers;
+    }
+    return deptUsers.filter((user) => {
+        const desig = normalizeCategoryValue(user.designation);
+        return desig === cat;
+    });
+};
+
 const findAdmins = async () =>
     Users.find({ role: /^admin$/i }).select(USER_SELECT).lean();
 
@@ -731,39 +746,72 @@ const notifyUserWelcome = async ({ user }) => {
 const notifyOrderCreated = async ({ order, senderUserId }) => {
     try {
         if (!order) return null;
-        const [inventoryUsers, adminUsers] = await Promise.all([
-            findUsersByDepartment("Inventory & Stores"),
-            findAdmins()
+        const invCat = String(order.inventoryCategory || "").trim();
+        const jcCat = String(order.jobCardCategory || "").trim();
+        const crmEmail = String(order.crmEmail || "").trim().toLowerCase();
+        const crmName = String(order.crmName || "").trim();
+
+        const [inventoryUsers, adminUsers, crmUsers] = await Promise.all([
+            findUsersByDepartmentAndCategory("Inventory & Stores", invCat),
+            findAdmins(),
+            crmEmail ? findUsersByIdentifier(crmEmail) : Promise.resolve([])
         ]);
-        const recipients = deduplicateUsers([inventoryUsers, adminUsers]);
-        if (!recipients.length) return null;
 
         const orderIdStr = order.orderId || order._id;
         const clientName = order.customer || 'Customer';
         const productName = order.product || 'Jewellery Item';
         const title = `New Order Created: ${orderIdStr}`;
-        const message = `New jewellery order #${orderIdStr} for "${clientName}" (${productName}) requires inventory verification and stock check.`;
+        const message = `New jewellery order #${orderIdStr} for "${clientName}" (${productName}) requires inventory verification and stock check.${invCat ? ` (Inventory Category: ${invCat})` : ''}`;
 
-        return dispatchNotifications({
-            recipients,
-            title,
-            message,
-            type: "order_created",
-            entityType: "order",
-            entityId: String(order._id || ""),
-            route: `/orders/view/${order._id}`,
-            emailEyebrow: "INVENTORY NOTIFICATION",
-            emailSubject: `[MSJ CRM] ${title}`,
-            emailDetails: [
-                { label: "Order ID", value: orderIdStr },
-                { label: "Client Name", value: clientName },
-                { label: "Product", value: productName },
-                { label: "Amount", value: `₹${(Number(order.amount) || 0).toLocaleString('en-IN')}` },
-                { label: "Status", value: order.status || 'Processing' },
-                { label: "Date", value: formatDateValue(order.createdAt || order.date) }
-            ],
-            senderUserId
-        });
+        const commonDetails = [
+            { label: "Order ID", value: orderIdStr },
+            { label: "Client Name", value: clientName },
+            { label: "Product", value: productName },
+            ...(invCat ? [{ label: "Inventory Category", value: invCat }] : []),
+            ...(jcCat ? [{ label: "Job Card Category", value: jcCat }] : []),
+            ...(crmName || crmEmail ? [{ label: "Assigned CRM", value: [crmName, crmEmail].filter(Boolean).join(" · ") }] : []),
+            { label: "Amount", value: `₹${(Number(order.amount) || 0).toLocaleString('en-IN')}` },
+            { label: "Status", value: order.status || 'Processing' },
+            { label: "Date", value: formatDateValue(order.createdAt || order.date) }
+        ];
+
+        const inventoryRecipients = deduplicateUsers([inventoryUsers, adminUsers]);
+        let invResult = null;
+        if (inventoryRecipients.length) {
+            invResult = await dispatchNotifications({
+                recipients: inventoryRecipients,
+                title,
+                message,
+                type: "order_created",
+                entityType: "order",
+                entityId: String(order._id || ""),
+                route: `/orders/view/${order._id}`,
+                emailEyebrow: "INVENTORY NOTIFICATION",
+                emailSubject: `[MSJ CRM] ${title}`,
+                emailDetails: commonDetails,
+                senderUserId
+            });
+        }
+
+        // Notify assigned CRM user (in-app for matching logged-in user + email to crmEmail)
+        if (crmUsers.length || isValidEmail(crmEmail)) {
+            await dispatchNotifications({
+                recipients: crmUsers,
+                extraEmails: isValidEmail(crmEmail) ? [crmEmail] : [],
+                title: `Order Assigned (CRM): ${orderIdStr}`,
+                message: `Order #${orderIdStr} for "${clientName}" (${productName}) has been created with you (${crmName || crmEmail}) as CRM and sent to Inventory${invCat ? ` (${invCat})` : ''}.`,
+                type: "order_crm_assigned",
+                entityType: "order",
+                entityId: String(order._id || ""),
+                route: `/orders/view/${order._id}`,
+                emailEyebrow: "CRM ORDER NOTIFICATION",
+                emailSubject: `[MSJ CRM] Order Assigned to You: ${orderIdStr}`,
+                emailDetails: commonDetails,
+                senderUserId
+            });
+        }
+
+        return invResult;
     } catch (error) {
         console.error("[NotificationService] Order created notification error:", error);
         return null;
@@ -773,22 +821,29 @@ const notifyOrderCreated = async ({ order, senderUserId }) => {
 const notifyInventoryVerified = async ({ order, inventoryDetails = {}, senderUserId, actorName = 'Inventory Team' }) => {
     try {
         if (!order) return null;
-        const [pcUsers, productionUsers, adminUsers] = await Promise.all([
-            findUsersByDepartment("PC"),
-            findUsersByDepartment("Production"),
+        const jobCardCat = String(order.jobCardCategory || inventoryDetails.jobCardCategory || "").trim();
+        const crmEmail = String(order.crmEmail || "").trim().toLowerCase();
+
+        const [pcUsers, productionUsers, creatorUsers, crmUsers, adminUsers] = await Promise.all([
+            findUsersByDepartmentAndCategory("PC", jobCardCat),
+            findUsersByDepartmentAndCategory("Production", jobCardCat),
+            order.createdBy ? findUsersByIds([order.createdBy]) : Promise.resolve([]),
+            crmEmail ? findUsersByIdentifier(crmEmail) : Promise.resolve([]),
             findAdmins()
         ]);
-        const recipients = deduplicateUsers([pcUsers, productionUsers, adminUsers]);
-        if (!recipients.length) return null;
+        const recipients = deduplicateUsers([pcUsers, productionUsers, creatorUsers, crmUsers, adminUsers]);
+        const extraEmails = isValidEmail(crmEmail) ? [crmEmail] : [];
+        if (!recipients.length && !extraEmails.length) return null;
 
         const orderIdStr = order.orderId || order._id;
         const clientName = order.customer || 'Customer';
         const status = inventoryDetails.status || 'Verified';
         const title = `Inventory Verified for Order: ${orderIdStr}`;
-        const message = `${actorName} completed inventory verification for Order #${orderIdStr} (${clientName}). Status: "${status}". Ready for Job Card creation.`;
+        const message = `${actorName} completed inventory verification for Order #${orderIdStr} (${clientName}). Status: "${status}". Ready for Job Card creation.${jobCardCat ? ` (Job Card Category: ${jobCardCat})` : ''}`;
 
         return dispatchNotifications({
             recipients,
+            extraEmails,
             title,
             message,
             type: "order_inventory_verified",
@@ -801,6 +856,7 @@ const notifyInventoryVerified = async ({ order, inventoryDetails = {}, senderUse
                 { label: "Order ID", value: orderIdStr },
                 { label: "Client Name", value: clientName },
                 { label: "Product", value: order.product || 'Jewellery' },
+                ...(jobCardCat ? [{ label: "Job Card Category", value: jobCardCat }] : []),
                 { label: "Inventory Status", value: status },
                 { label: "Available Qty", value: String(inventoryDetails.availableQuantity || '—') },
                 { label: "Shortage Qty", value: String(inventoryDetails.shortageQuantity || '0') },
@@ -811,6 +867,55 @@ const notifyInventoryVerified = async ({ order, inventoryDetails = {}, senderUse
         });
     } catch (error) {
         console.error("[NotificationService] Inventory verified notification error:", error);
+        return null;
+    }
+};
+
+const notifyJobCardCreated = async ({ order, jobCardNo = '', jobCardDate = '', senderUserId, actorName = 'Job Card Department' }) => {
+    try {
+        if (!order) return null;
+        const crmEmail = String(order.crmEmail || "").trim().toLowerCase();
+        const verifiedBy = order.inventoryDetails?.verifiedBy || "";
+
+        const [creatorUsers, crmUsers, inventoryUsers, adminUsers] = await Promise.all([
+            order.createdBy ? findUsersByIds([order.createdBy]) : Promise.resolve([]),
+            crmEmail ? findUsersByIdentifier(crmEmail) : Promise.resolve([]),
+            verifiedBy ? findUsersByIdentifier(verifiedBy) : Promise.resolve([]),
+            findAdmins()
+        ]);
+
+        const recipients = deduplicateUsers([creatorUsers, crmUsers, inventoryUsers, adminUsers]);
+        const extraEmails = isValidEmail(crmEmail) ? [crmEmail] : [];
+        if (!recipients.length && !extraEmails.length) return null;
+
+        const orderIdStr = order.orderId || order._id;
+        const clientName = order.customer || 'Customer';
+        const title = `Job Card Created: ${orderIdStr}${jobCardNo ? ` (${jobCardNo})` : ''}`;
+        const message = `${actorName} created Job Card${jobCardNo ? ` #${jobCardNo}` : ''} for Order #${orderIdStr} (${clientName}). The order is now visible in the main Orders table.`;
+
+        return dispatchNotifications({
+            recipients,
+            extraEmails,
+            title,
+            message,
+            type: "order_jobcard_created",
+            entityType: "order",
+            entityId: String(order._id || ""),
+            route: `/orders/view/${order._id}`,
+            emailEyebrow: "JOB CARD CREATED",
+            emailSubject: `[MSJ CRM] ${title}`,
+            emailDetails: [
+                { label: "Order ID", value: orderIdStr },
+                { label: "Job Card No.", value: jobCardNo || "-" },
+                { label: "Job Card Date", value: formatDateValue(jobCardDate) || "-" },
+                { label: "Client Name", value: clientName },
+                { label: "Product", value: order.product || 'Jewellery' },
+                { label: "Created By", value: actorName }
+            ],
+            senderUserId
+        });
+    } catch (error) {
+        console.error("[NotificationService] Job card created notification error:", error);
         return null;
     }
 };
@@ -965,6 +1070,7 @@ module.exports = {
     findUsersByIdentifier,
     findUsersByIds,
     findUsersByDepartment,
+    findUsersByDepartmentAndCategory,
     findAdmins,
     deduplicateUsers,
     dispatchNotifications,
@@ -978,6 +1084,7 @@ module.exports = {
     notifyChatMessage,
     notifyOrderCreated,
     notifyInventoryVerified,
+    notifyJobCardCreated,
     notifyFollowUpEvent
 };
 

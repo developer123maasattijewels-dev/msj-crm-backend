@@ -5,7 +5,190 @@ const fs = require('fs');
 const path = require('path');
 const Order = require('../models/orders');
 const OrderForm = require('../models/orderForm');
-const { notifyOrderCreated, notifyInventoryVerified } = require('../comman/notificationService');
+const Categories = require('../models/categories');
+const Users = require('../models/usermodel');
+const Access = require('../models/Access');
+const {
+    notifyOrderCreated,
+    notifyInventoryVerified,
+    notifyJobCardCreated
+} = require('../comman/notificationService');
+
+const normalizeStr = (val = '') => String(val || '').trim().toLowerCase();
+
+const getCustomFieldValueByAliases = (customFields = {}, aliases = []) => {
+    if (!customFields || typeof customFields !== 'object') return '';
+    const normAliases = aliases.map(a => normalizeStr(a).replace(/[^a-z0-9]/g, ''));
+    for (const [key, val] of Object.entries(customFields)) {
+        if (val === undefined || val === null || String(val).trim() === '') continue;
+        const kNorm = normalizeStr(key).replace(/[^a-z0-9]/g, '');
+        if (normAliases.includes(kNorm)) {
+            return String(val).trim();
+        }
+    }
+    return '';
+};
+
+const extractJobCardInfo = (order) => {
+    if (!order) return { jobCardNo: '', jobCardDate: '' };
+    const cf = order.customFields || {};
+    const jobCardNo =
+        String(order.jobCardNo || '').trim() ||
+        getCustomFieldValueByAliases(cf, [
+            'job card no',
+            'job card number',
+            'jobcard no',
+            'jobcard number',
+            'job card',
+            'jobcard'
+        ]);
+    const jobCardDate =
+        String(order.jobCardDate || '').trim() ||
+        getCustomFieldValueByAliases(cf, [
+            'job card date',
+            'jobcard date',
+            'job card created date'
+        ]);
+    return { jobCardNo, jobCardDate };
+};
+
+const resolveWorkflowStage = (order) => {
+    if (!order) return 'pending_inventory';
+    const { jobCardNo } = extractJobCardInfo(order);
+    if (order.workflowStage === 'completed' || Boolean(jobCardNo)) {
+        return 'completed';
+    }
+    if (order.workflowStage === 'pending_jobcard' || Boolean(order.inventoryDetails?.submittedToPC)) {
+        return 'pending_jobcard';
+    }
+    return 'pending_inventory';
+};
+
+const isInventoryUser = (user, accessRecords = []) => {
+    const dept = normalizeStr(user?.department);
+    const invTokens = ['inventory', 'stores', 'store', 'bullion', 'vault', 'stock'];
+    if (invTokens.some(t => dept.includes(t))) return true;
+    return accessRecords.some(
+        r => ['order-inventory', 'inventory'].includes(r.resourceKey) &&
+            r.permissions?.some(p => ['view', 'edit', 'approve'].includes(p))
+    );
+};
+
+const isJobCardUser = (user, accessRecords = []) => {
+    const dept = normalizeStr(user?.department);
+    const jcTokens = ['pc', 'production', 'casting', 'workshop', 'manufacturing', 'job card', 'jobcard'];
+    if (jcTokens.some(t => dept === t || dept.split(/\s+/).includes(t) || dept.includes('job card') || dept.includes('jobcard'))) {
+        return true;
+    }
+    return accessRecords.some(
+        r => r.resourceKey === 'orders' && r.permissions?.includes('approve')
+    );
+};
+
+const canUserViewOrder = (order, user, accessRecords = []) => {
+    if (!order || !user) return false;
+    if (normalizeStr(user.role) === 'admin') return true;
+
+    const stage = resolveWorkflowStage(order);
+    if (stage === 'completed') return true;
+
+    if (order.createdBy && String(order.createdBy) === String(user._id)) {
+        return true;
+    }
+
+    if (order.crmEmail && user.email && normalizeStr(order.crmEmail) === normalizeStr(user.email)) {
+        return true;
+    }
+
+    const userDesig = normalizeStr(user.designation);
+    const invCat = normalizeStr(order.inventoryCategory);
+    const jcCat = normalizeStr(order.jobCardCategory);
+    const isInv = isInventoryUser(user, accessRecords);
+    const isJC = isJobCardUser(user, accessRecords);
+
+    if (stage === 'pending_inventory') {
+        if (!isInv) return false;
+        if (invCat && invCat !== 'all' && invCat !== 'any') {
+            return userDesig === invCat;
+        }
+        return true;
+    }
+
+    if (stage === 'pending_jobcard') {
+        if (isJC) {
+            if (!jcCat || jcCat === 'all' || jcCat === 'any' || userDesig === jcCat) {
+                return true;
+            }
+        }
+        if (isInv) {
+            if (!invCat || invCat === 'all' || invCat === 'any' || userDesig === invCat) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    return false;
+};
+
+const getWorkflowOptions = async (req, res) => {
+    try {
+        const [categories, users] = await Promise.all([
+            Categories.find({ isActive: { $ne: false } }).lean(),
+            Users.find({}).select('_id name email department designation role').lean()
+        ]);
+
+        const invSet = new Set();
+        const jcSet = new Set();
+
+        categories.forEach(cat => {
+            const name = normalizeStr(cat.name);
+            const subs = Array.isArray(cat.subCategories) ? cat.subCategories : [];
+            if (name.includes('inventory') || name.includes('store')) {
+                subs.forEach(s => s && invSet.add(String(s).trim()));
+            }
+            if (name === 'pc' || name.includes('production') || name.includes('job card')) {
+                subs.forEach(s => s && jcSet.add(String(s).trim()));
+            }
+        });
+
+        const crmUsers = [];
+        users.forEach(u => {
+            const dept = normalizeStr(u.department);
+            if ((dept.includes('inventory') || dept.includes('store')) && u.designation) {
+                invSet.add(String(u.designation).trim());
+            }
+            if ((dept === 'pc' || dept.includes('production') || dept.includes('job card')) && u.designation) {
+                jcSet.add(String(u.designation).trim());
+            }
+            if (u.email) {
+                crmUsers.push({
+                    _id: u._id,
+                    name: u.name || '',
+                    email: u.email || '',
+                    department: u.department || '',
+                    designation: u.designation || ''
+                });
+            }
+        });
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                inventoryCategories: Array.from(invSet).filter(Boolean).sort((a, b) => a.localeCompare(b)),
+                jobCardCategories: Array.from(jcSet).filter(Boolean).sort((a, b) => a.localeCompare(b)),
+                crmUsers
+            }
+        });
+    } catch (error) {
+        console.error('Get Workflow Options Error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to load workflow options',
+            error: error.message
+        });
+    }
+};
 
 const getOrderQuery = (id) => {
     if (!id) return null;
@@ -234,7 +417,11 @@ const createOrder = async (req, res) => {
             generateReceipt,
             receiptNo,
             images = [],
-            createdBy
+            createdBy,
+            inventoryCategory,
+            jobCardCategory,
+            crmName,
+            crmEmail
         } = req.body;
 
         let isReceipt = Boolean(
@@ -272,6 +459,11 @@ const createOrder = async (req, res) => {
         let prodName = product || '';
         let ph = phone || '';
         let amt = Number(amount) || 0;
+        let resolvedCrmName = String(crmName || '').trim() || getCustomFieldValueByAliases(cleanCustomFields, ['crm name', 'crm', 'sales rep', 'sales person', 'agent']);
+        let resolvedCrmEmail = String(crmEmail || '').trim().toLowerCase() || getCustomFieldValueByAliases(cleanCustomFields, ['crm email', 'crm mail', 'agent email', 'sales email', 'email']).toLowerCase();
+        const resolvedInventoryCategory = String(inventoryCategory || '').trim() || getCustomFieldValueByAliases(cleanCustomFields, ['inventory category', 'inventory dept category', 'inventory']);
+        const resolvedJobCardCategory = String(jobCardCategory || '').trim() || getCustomFieldValueByAliases(cleanCustomFields, ['job card category', 'jobcard category', 'pc category', 'production category']);
+        const resolvedCreatorId = req.authUser?._id || createdBy || req.headers['x-user-id'] || null;
 
         if (!custName || !prodName || !amt) {
             for (const [key, val] of Object.entries(cleanCustomFields)) {
@@ -362,10 +554,15 @@ const createOrder = async (req, res) => {
                         submittedToPC: false
                     },
                     payment: payment || 'Pending',
+                    workflowStage: 'pending_inventory',
+                    inventoryCategory: resolvedInventoryCategory,
+                    jobCardCategory: resolvedJobCardCategory,
+                    crmName: resolvedCrmName,
+                    crmEmail: resolvedCrmEmail,
                     hasReceipt: isReceipt,
                     receiptNo: assignedReceiptNo,
                     receiptDate: isReceipt ? new Date() : null,
-                    createdBy: createdBy || null
+                    createdBy: resolvedCreatorId
                 });
                 break;
             } catch (createErr) {
@@ -380,10 +577,10 @@ const createOrder = async (req, res) => {
             throw lastDuplicateErr;
         }
 
-        // Trigger notification to Inventory Department
+        // Trigger notification to Inventory Department & Assigned CRM
         notifyOrderCreated({
             order,
-            senderUserId: createdBy || req.headers['x-user-id'] || null
+            senderUserId: resolvedCreatorId
         }).catch(err => console.error('[Orders] Error notifying inventory department:', err));
 
         res.status(201).json({
@@ -405,11 +602,26 @@ const createOrder = async (req, res) => {
 // GET ALL ORDERS
 const getOrders = async (req, res) => {
     try {
-        const orders = await Order.find().sort({ createdAt: -1 });
+        const allOrders = await Order.find().sort({ createdAt: -1 });
+        const user = req.authUser;
+        let visibleOrders = allOrders;
+
+        if (user && normalizeStr(user.role) !== 'admin') {
+            const accessRecords = await Access.find({ userId: user._id })
+                .select('resourceKey permissions')
+                .lean();
+            visibleOrders = allOrders.filter(o => canUserViewOrder(o, user, accessRecords));
+        }
+
+        const enriched = visibleOrders.map(o => {
+            const obj = typeof o.toObject === 'function' ? o.toObject() : { ...o };
+            obj.workflowStage = resolveWorkflowStage(obj);
+            return obj;
+        });
 
         res.status(200).json({
             success: true,
-            data: orders
+            data: enriched
         });
 
     } catch (error) {
@@ -441,9 +653,25 @@ const getOrderById = async (req, res) => {
             });
         }
 
+        const user = req.authUser;
+        if (user && normalizeStr(user.role) !== 'admin') {
+            const accessRecords = await Access.find({ userId: user._id })
+                .select('resourceKey permissions')
+                .lean();
+            if (!canUserViewOrder(order, user, accessRecords)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'This order is not yet assigned to your department or stage.'
+                });
+            }
+        }
+
+        const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+        obj.workflowStage = resolveWorkflowStage(obj);
+
         res.status(200).json({
             success: true,
-            data: order
+            data: obj
         });
 
     } catch (error) {
@@ -466,7 +694,17 @@ const updateOrder = async (req, res) => {
             });
         }
 
+        const existingOrder = await Order.findOne(query);
+        if (!existingOrder) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order not found'
+            });
+        }
+
+        const prevJobCard = extractJobCardInfo(existingOrder).jobCardNo;
         const updateData = { ...req.body };
+
         if (updateData.hasReceipt === true || updateData.generateReceipt === true) {
             updateData.hasReceipt = true;
             if (!updateData.receiptNo) {
@@ -481,9 +719,46 @@ const updateOrder = async (req, res) => {
         if (updateData.inventoryStatus) {
             updateData['inventoryDetails.status'] = updateData.inventoryStatus;
             if (!updateData.customFields) {
-                updateData.customFields = {};
+                updateData.customFields = { ...(existingOrder.customFields || {}) };
             }
             updateData.customFields['Inventory Status'] = updateData.inventoryStatus;
+        }
+
+        // Detect Job Card creation / update
+        const mergedCustomFields = updateData.customFields
+            ? { ...(existingOrder.customFields || {}), ...updateData.customFields }
+            : (existingOrder.customFields || {});
+
+        if (updateData.customFields) {
+            updateData.customFields = mergedCustomFields;
+        }
+
+        const incomingJobCardNo =
+            String(updateData.jobCardNo || '').trim() ||
+            getCustomFieldValueByAliases(mergedCustomFields, [
+                'job card no',
+                'job card number',
+                'jobcard no',
+                'jobcard number',
+                'job card',
+                'jobcard'
+            ]);
+        const incomingJobCardDate =
+            String(updateData.jobCardDate || '').trim() ||
+            getCustomFieldValueByAliases(mergedCustomFields, [
+                'job card date',
+                'jobcard date',
+                'job card created date'
+            ]);
+
+        if (incomingJobCardNo) {
+            updateData.jobCardNo = incomingJobCardNo;
+            if (incomingJobCardDate) updateData.jobCardDate = incomingJobCardDate;
+            updateData.workflowStage = 'completed';
+            if (!prevJobCard) {
+                updateData.jobCardCreatedBy = req.authUser?._id || req.headers['x-user-id'] || null;
+                updateData.jobCardCreatedAt = new Date();
+            }
         }
 
         const order = await Order.findOneAndUpdate(
@@ -495,32 +770,39 @@ const updateOrder = async (req, res) => {
             }
         );
 
-        if (!order) {
-            return res.status(404).json({
-                success: false,
-                message: 'Order not found'
-            });
-        }
+        const actorName = req.authUser?.name ||
+            (req.headers['x-user-name'] ? decodeURIComponent(req.headers['x-user-name']) : '') ||
+            'Team Member';
+        const actorUserId = req.authUser?._id || req.headers['x-user-id'] || null;
 
         // If inventory was verified and submitToPC is set, notify PC
         if (updateData.submitToPC && order) {
-            const actorName = req.headers['x-user-name']
-                ? decodeURIComponent(req.headers['x-user-name'])
-                : (order.inventoryDetails?.verifiedBy || 'Inventory Officer');
-            const actorUserId = req.headers['x-user-id'] || null;
-
             notifyInventoryVerified({
                 order,
                 inventoryDetails: order.inventoryDetails || {},
                 senderUserId: actorUserId,
-                actorName
+                actorName: order.inventoryDetails?.verifiedBy || actorName
             }).catch(err => console.error('[Orders] Error sending PC notification on update:', err));
         }
+
+        // If job card was created/updated, notify creator, CRM, inventory, and admin
+        if (incomingJobCardNo && incomingJobCardNo !== prevJobCard && order) {
+            notifyJobCardCreated({
+                order,
+                jobCardNo: incomingJobCardNo,
+                jobCardDate: incomingJobCardDate,
+                senderUserId: actorUserId,
+                actorName
+            }).catch(err => console.error('[Orders] Error sending job card notification:', err));
+        }
+
+        const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+        obj.workflowStage = resolveWorkflowStage(obj);
 
         res.status(200).json({
             success: true,
             message: 'Order updated successfully',
-            data: order
+            data: obj
         });
 
     } catch (error) {
@@ -581,13 +863,15 @@ const verifyInventory = async (req, res) => {
         const {
             inventoryDetails = {},
             inventoryStatus,
-            submitToPC = true
+            submitToPC = true,
+            jobCardCategory
         } = req.body;
 
-        const actorName = req.headers['x-user-name']
-            ? decodeURIComponent(req.headers['x-user-name'])
-            : (inventoryDetails?.verifiedBy || 'Inventory Officer');
-        const actorUserId = req.headers['x-user-id'] || null;
+        const actorName = req.authUser?.name ||
+            (req.headers['x-user-name'] ? decodeURIComponent(req.headers['x-user-name']) : '') ||
+            inventoryDetails?.verifiedBy ||
+            'Inventory Officer';
+        const actorUserId = req.authUser?._id || req.headers['x-user-id'] || null;
 
         const existingOrder = await Order.findOne(query);
         if (!existingOrder) {
@@ -623,12 +907,23 @@ const verifyInventory = async (req, res) => {
             'Inventory Verified Date': new Date().toISOString()
         };
 
+        const resolvedJobCardCategory = String(
+            jobCardCategory !== undefined ? jobCardCategory : (inventoryDetails.jobCardCategory || existingOrder.jobCardCategory || '')
+        ).trim();
+
+        const currentStage = resolveWorkflowStage(existingOrder);
+        const nextStage = currentStage === 'completed'
+            ? 'completed'
+            : (submitToPC ? 'pending_jobcard' : 'pending_inventory');
+
         const updatedOrder = await Order.findOneAndUpdate(
             query,
             {
                 inventoryStatus: resolvedStatus,
                 inventoryDetails: mergedDetails,
-                customFields: updatedCustomFields
+                customFields: updatedCustomFields,
+                workflowStage: nextStage,
+                jobCardCategory: resolvedJobCardCategory
             },
             { new: true, runValidators: true }
         );
@@ -835,6 +1130,9 @@ const importOrdersExcel = async (req, res) => {
             const castingColor = getValue(row, ['castingcolor', 'casting']);
             const safaraType = getValue(row, ['safaratype', 'safara']);
             const crmName = getValue(row, ['crmname', 'agent', 'salesrep', 'salesperson']);
+            const crmEmail = getValue(row, ['crmemail', 'crmmail', 'agentemail', 'salesemail', 'email']).toLowerCase();
+            const inventoryCategory = getValue(row, ['inventorycategory', 'inventorydeptcategory']);
+            const jobCardCategory = getValue(row, ['jobcardcategory', 'pccategory']);
 
             // Require at least a customer name or product item
             if (!customer && !product) {
@@ -943,9 +1241,14 @@ const importOrdersExcel = async (req, res) => {
                     submittedToPC: false
                 },
                 payment: payment || 'Pending',
+                workflowStage: 'pending_inventory',
+                inventoryCategory: inventoryCategory || '',
+                jobCardCategory: jobCardCategory || '',
+                crmName: crmName || '',
+                crmEmail: crmEmail || '',
                 hasReceipt: false,
                 receiptNo: '',
-                createdBy: req.headers['x-user-id'] || null
+                createdBy: req.authUser?._id || req.headers['x-user-id'] || null
             });
         }
 
@@ -959,12 +1262,14 @@ const importOrdersExcel = async (req, res) => {
 
         const insertedOrders = await Order.insertMany(validOrders);
 
-        // Notify inventory department of the batch
+        // Notify inventory department & assigned CRM for imported orders
         if (insertedOrders.length > 0) {
-            notifyOrderCreated({
-                order: insertedOrders[0],
-                senderUserId: req.headers['x-user-id'] || null
-            }).catch(err => console.error('[Orders] Bulk notify error:', err));
+            const senderId = req.authUser?._id || req.headers['x-user-id'] || null;
+            Promise.allSettled(
+                insertedOrders.slice(0, 25).map(o =>
+                    notifyOrderCreated({ order: o, senderUserId: senderId })
+                )
+            ).catch(err => console.error('[Orders] Bulk notify error:', err));
         }
 
         return res.status(201).json({
@@ -1237,6 +1542,7 @@ module.exports = {
     updateOrderForm,
     deleteOrderForm,
     getNextOrderId,
+    getWorkflowOptions,
     createOrder,
     getOrders,
     getOrderById,

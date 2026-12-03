@@ -11,6 +11,7 @@ const {
     updateOrderForm,
     deleteOrderForm,
     getNextOrderId,
+    getWorkflowOptions,
     createOrder,
     getOrders,
     getOrderById,
@@ -43,6 +44,7 @@ router.delete('/forms/:id', requireModuleAccess('order-forms', 'delete'), delete
 
 // Orders Routes
 router.get('/next-id', requireModuleAccess('orders', 'view'), getNextOrderId);
+router.get('/workflow-options', requireModuleAccess(['orders', 'orders-view', 'order-inventory', 'inventory'], 'view'), getWorkflowOptions);
 router.post('/add', requireModuleAccess('orders', 'create'), createOrder);
 router.post('/import-excel', requireModuleAccess('orders', 'create'), upload.single('file'), importOrdersExcel);
 router.get('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
