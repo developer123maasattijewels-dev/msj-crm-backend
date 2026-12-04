@@ -381,6 +381,46 @@ const updateOrderForm = async (req, res) => {
     }
 };
 
+// DELETE A FIELD FROM AN ORDER FORM TEMPLATE
+const deleteOrderFormField = async (req, res) => {
+    try {
+        const form = await OrderForm.findById(req.params.id);
+        if (!form) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order form not found'
+            });
+        }
+
+        const currentFields = form.fields || [];
+        const updatedFields = currentFields.filter(
+            field => String(field.id) !== String(req.params.fieldId)
+        );
+        if (updatedFields.length === currentFields.length) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order form field not found'
+            });
+        }
+
+        form.fields = updatedFields;
+        await form.save();
+
+        return res.status(200).json({
+            success: true,
+            message: 'Order form field deleted successfully',
+            data: form
+        });
+    } catch (error) {
+        console.error('Delete Order Form Field Error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to delete order form field',
+            error: error.message
+        });
+    }
+};
+
 // DELETE ORDER FORM
 const deleteOrderForm = async (req, res) => {
     try {
@@ -819,6 +859,81 @@ const updateOrder = async (req, res) => {
         res.status(500).json({
             success: false,
             message: 'Failed to update order',
+            error: error.message
+        });
+    }
+};
+
+const updateOrderJobCard = async (req, res) => {
+    const jobCardNo = String(
+        req.body.jobCardNo || req.body.customFields?.['job card no'] || ''
+    ).trim();
+    const jobCardDate = String(
+        req.body.jobCardDate || req.body.customFields?.['job card date'] || ''
+    ).trim();
+
+    if (!jobCardNo) {
+        return res.status(400).json({
+            success: false,
+            message: 'Job card number is required'
+        });
+    }
+
+    req.body = {
+        jobCardNo,
+        jobCardDate,
+        customFields: {
+            'job card no': jobCardNo,
+            'job card date': jobCardDate,
+            'Job Card No': jobCardNo,
+            'Job Card Date': jobCardDate
+        }
+    };
+    return updateOrder(req, res);
+};
+
+const generateOrderReceipt = async (req, res) => {
+    try {
+        const query = getOrderQuery(req.params.id);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order ID'
+            });
+        }
+
+        const existingOrder = await Order.findOne(query);
+        if (!existingOrder) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order not found'
+            });
+        }
+
+        const receiptNo = existingOrder.receiptNo ||
+            String(req.body.receiptNo || `RCP-${Date.now().toString().slice(-6)}`).trim();
+        const receiptDate = existingOrder.receiptDate || req.body.receiptDate || new Date();
+        const order = await Order.findOneAndUpdate(
+            query,
+            {
+                hasReceipt: true,
+                generateReceipt: true,
+                receiptNo,
+                receiptDate
+            },
+            { new: true, runValidators: true }
+        );
+
+        return res.status(200).json({
+            success: true,
+            message: 'Receipt generated successfully',
+            data: order
+        });
+    } catch (error) {
+        console.error('Generate Order Receipt Error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to generate order receipt',
             error: error.message
         });
     }
@@ -1550,6 +1665,7 @@ module.exports = {
     getOrderForms,
     getOrderFormById,
     updateOrderForm,
+    deleteOrderFormField,
     deleteOrderForm,
     getNextOrderId,
     getWorkflowOptions,
@@ -1557,6 +1673,8 @@ module.exports = {
     getOrders,
     getOrderById,
     updateOrder,
+    updateOrderJobCard,
+    generateOrderReceipt,
     deleteOrder,
     verifyInventory,
     importOrdersExcel,

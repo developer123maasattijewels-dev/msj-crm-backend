@@ -120,8 +120,8 @@ const sidebarModules = [
         route: "/orders",
         group: "Sales & CRM",
         showInSidebar: true,
-        actions: ["view", "create", "edit", "approve", "delete", "export"],
-        description: "Jewellery orders, custom manufacturing jobs, dispatch and billing"
+        actions: ["view", "create", "edit", "approve", "delete", "export", "import"],
+        description: "Jewellery orders, custom manufacturing jobs, dispatch, billing and CSV/Excel import"
     },
     {
         key: "orders-view",
@@ -131,7 +131,7 @@ const sidebarModules = [
         group: "Sales & CRM",
         showInSidebar: false,
         actions: ["view", "edit", "delete", "export"],
-        description: "Detailed order specifications, gold weight, stone breakup and invoices"
+        description: "View order specifications, edit details, delete from details, and print/export order slips"
     },
     {
         key: "receipts",
@@ -151,7 +151,7 @@ const sidebarModules = [
         group: "Sales & CRM",
         showInSidebar: false,
         actions: ["view", "create", "edit", "delete"],
-        description: "Create, customize, edit dynamic order forms and manage form fields"
+        description: "View templates; create/delete templates; add, edit or remove dynamic order fields"
     },
     {
         key: "order-inventory",

@@ -63,7 +63,8 @@ const assignAccess = async (req, res) => {
             "edit",
             "delete",
             "approve",
-            "export"
+            "export",
+            "import"
         ];
 
         // Prepare parent map to auto-grant view on parent if child subpage has view

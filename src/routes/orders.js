@@ -9,6 +9,7 @@ const {
     getOrderForms,
     getOrderFormById,
     updateOrderForm,
+    deleteOrderFormField,
     deleteOrderForm,
     getNextOrderId,
     getWorkflowOptions,
@@ -16,6 +17,8 @@ const {
     getOrders,
     getOrderById,
     updateOrder,
+    updateOrderJobCard,
+    generateOrderReceipt,
     deleteOrder,
     verifyInventory,
     importOrdersExcel,
@@ -40,17 +43,20 @@ router.post('/forms', requireModuleAccess('order-forms', 'create'), createOrderF
 router.get('/forms', requireModuleAccess(['order-forms', 'orders'], 'view'), getOrderForms);
 router.get('/forms/:id', requireModuleAccess(['order-forms', 'orders'], 'view'), getOrderFormById);
 router.put('/forms/:id', requireModuleAccess('order-forms', 'edit'), updateOrderForm);
+router.delete('/forms/:id/fields/:fieldId', requireModuleAccess('order-forms', 'delete'), deleteOrderFormField);
 router.delete('/forms/:id', requireModuleAccess('order-forms', 'delete'), deleteOrderForm);
 
 // Orders Routes
 router.get('/next-id', requireModuleAccess('orders', 'view'), getNextOrderId);
 router.get('/workflow-options', requireModuleAccess(['orders', 'orders-view', 'order-inventory', 'inventory'], 'view'), getWorkflowOptions);
 router.post('/add', requireModuleAccess('orders', 'create'), createOrder);
-router.post('/import-excel', requireModuleAccess('orders', 'create'), upload.single('file'), importOrdersExcel);
+router.post('/import-excel', requireModuleAccess('orders', 'import'), upload.single('file'), importOrdersExcel);
 router.get('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
 router.post('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
 router.get('/', requireModuleAccess('orders', 'view'), getOrders);
 router.get('/:id', requireModuleAccess(['orders', 'orders-view'], 'view'), getOrderById);
+router.put('/:id/job-card', requireModuleAccess('orders', 'approve'), updateOrderJobCard);
+router.post('/:id/receipt', requireModuleAccess('receipts', 'create'), generateOrderReceipt);
 router.put('/:id', requireModuleAccess(['orders', 'orders-view'], 'edit'), updateOrder);
 router.put('/:id/inventory', requireModuleAccess(['order-inventory', 'inventory', 'orders'], ['edit', 'approve']), verifyInventory);
 router.post('/:id/inventory-verify', requireModuleAccess(['order-inventory', 'inventory', 'orders'], ['edit', 'approve']), verifyInventory);

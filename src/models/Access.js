@@ -23,7 +23,8 @@ const accessSchema = new mongoose.Schema({
                 "edit",
                 "delete",
                 "approve",
-                "export"
+                "export",
+                "import"
             ]
         }],
         default: ["view"]
