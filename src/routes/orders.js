@@ -11,6 +11,9 @@ const {
     updateOrderForm,
     deleteOrderFormField,
     deleteOrderForm,
+    getDeletedOrderForms,
+    restoreOrderForm,
+    permanentDeleteOrderForm,
     getNextOrderId,
     getWorkflowOptions,
     createOrder,
@@ -20,6 +23,9 @@ const {
     updateOrderJobCard,
     generateOrderReceipt,
     deleteOrder,
+    getDeletedOrders,
+    restoreOrder,
+    permanentDeleteOrder,
     verifyInventory,
     importOrdersExcel,
     exportOrdersExcel
@@ -40,9 +46,12 @@ router.use(authenticateUser);
 
 // Order Form Template Routes (must be declared before /:id)
 router.post('/forms', requireModuleAccess('order-forms', 'create'), createOrderForm);
+router.get('/forms/deleted', requireModuleAccess('ex-orders', 'view'), getDeletedOrderForms);
 router.get('/forms', requireModuleAccess(['order-forms', 'orders'], 'view'), getOrderForms);
 router.get('/forms/:id', requireModuleAccess(['order-forms', 'orders'], 'view'), getOrderFormById);
 router.put('/forms/:id', requireModuleAccess('order-forms', 'edit'), updateOrderForm);
+router.post('/forms/:id/restore', requireModuleAccess('ex-orders', 'approve'), restoreOrderForm);
+router.delete('/forms/deleted/:id', requireModuleAccess('ex-orders', 'delete'), permanentDeleteOrderForm);
 router.delete('/forms/:id/fields/:fieldId', requireModuleAccess('order-forms', 'delete'), deleteOrderFormField);
 router.delete('/forms/:id', requireModuleAccess('order-forms', 'delete'), deleteOrderForm);
 
@@ -54,6 +63,9 @@ router.post('/import-excel', requireModuleAccess('orders', 'import'), upload.sin
 router.get('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
 router.post('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
 router.get('/', requireModuleAccess('orders', 'view'), getOrders);
+router.get('/deleted', requireModuleAccess('ex-orders', 'view'), getDeletedOrders);
+router.post('/:id/restore', requireModuleAccess('ex-orders', 'approve'), restoreOrder);
+router.delete('/deleted/:id', requireModuleAccess('ex-orders', 'delete'), permanentDeleteOrder);
 router.get('/:id', requireModuleAccess(['orders', 'orders-view'], 'view'), getOrderById);
 router.put('/:id/job-card', requireModuleAccess('orders', 'approve'), updateOrderJobCard);
 router.post('/:id/receipt', requireModuleAccess('receipts', 'create'), generateOrderReceipt);

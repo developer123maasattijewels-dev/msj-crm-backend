@@ -208,6 +208,29 @@ const getOrderQuery = (id) => {
     return { orderId: id };
 };
 
+const ACTIVE_FILTER = { isDeleted: { $ne: true } };
+const DELETED_FILTER = { isDeleted: true };
+
+const mergeQuery = (query, extra) => {
+    if (!query || (typeof query === 'object' && Object.keys(query).length === 0)) {
+        return extra;
+    }
+    return { $and: [query, extra] };
+};
+
+const activeOrderQuery = (id) => {
+    const query = getOrderQuery(id);
+    if (!query) return null;
+    return mergeQuery(query, ACTIVE_FILTER);
+};
+const deletedOrderQuery = (id) => {
+    const query = getOrderQuery(id);
+    if (!query) return null;
+    return mergeQuery(query, DELETED_FILTER);
+};
+
+const getActorUserId = (req) => req.authUser?._id || req.headers['x-user-id'] || null;
+
 const isEntryDateLabel = (label = '') =>
     String(label || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'entrydate';
 
@@ -299,7 +322,7 @@ const createOrderForm = async (req, res) => {
 // GET ALL ORDER FORMS
 const getOrderForms = async (req, res) => {
     try {
-        const forms = await OrderForm.find().sort({ createdAt: -1 });
+        const forms = await OrderForm.find(ACTIVE_FILTER).sort({ createdAt: -1 });
         const sanitized = forms.map(form => {
             const obj = form.toObject();
             obj.fields = stripEntryDateFields(obj.fields);
@@ -326,7 +349,7 @@ const getOrderForms = async (req, res) => {
 // GET SINGLE ORDER FORM
 const getOrderFormById = async (req, res) => {
     try {
-        const form = await OrderForm.findById(req.params.id);
+        const form = await OrderForm.findOne({ _id: req.params.id, ...ACTIVE_FILTER });
         if (!form) {
             return res.status(404).json({
                 success: false,
@@ -354,8 +377,8 @@ const updateOrderForm = async (req, res) => {
         if (Array.isArray(updatePayload.fields)) {
             updatePayload.fields = stripEntryDateFields(updatePayload.fields);
         }
-        const form = await OrderForm.findByIdAndUpdate(
-            req.params.id,
+        const form = await OrderForm.findOneAndUpdate(
+            { _id: req.params.id, ...ACTIVE_FILTER },
             updatePayload,
             { new: true, runValidators: true }
         );
@@ -384,7 +407,7 @@ const updateOrderForm = async (req, res) => {
 // DELETE A FIELD FROM AN ORDER FORM TEMPLATE
 const deleteOrderFormField = async (req, res) => {
     try {
-        const form = await OrderForm.findById(req.params.id);
+        const form = await OrderForm.findOne({ _id: req.params.id, ...ACTIVE_FILTER });
         if (!form) {
             return res.status(404).json({
                 success: false,
@@ -421,10 +444,18 @@ const deleteOrderFormField = async (req, res) => {
     }
 };
 
-// DELETE ORDER FORM
+// DELETE ORDER FORM (soft-delete → Ex Orders)
 const deleteOrderForm = async (req, res) => {
     try {
-        const form = await OrderForm.findByIdAndDelete(req.params.id);
+        const form = await OrderForm.findOneAndUpdate(
+            { _id: req.params.id, ...ACTIVE_FILTER },
+            {
+                isDeleted: true,
+                deletedAt: new Date(),
+                deletedBy: getActorUserId(req)
+            },
+            { new: true }
+        );
 
         if (!form) {
             return res.status(404).json({
@@ -435,12 +466,92 @@ const deleteOrderForm = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            message: 'Order form deleted successfully'
+            message: 'Order form moved to Ex Orders'
         });
     } catch (error) {
         res.status(500).json({
             success: false,
             message: 'Failed to delete order form',
+            error: error.message
+        });
+    }
+};
+
+const getDeletedOrderForms = async (req, res) => {
+    try {
+        const forms = await OrderForm.find(DELETED_FILTER).sort({ deletedAt: -1, createdAt: -1 });
+        const sanitized = forms.map(form => {
+            const obj = form.toObject();
+            obj.fields = stripEntryDateFields(obj.fields);
+            return obj;
+        });
+
+        return res.status(200).json({
+            success: true,
+            data: sanitized
+        });
+    } catch (error) {
+        console.error('Get Deleted Order Forms Error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to fetch deleted order forms',
+            error: error.message
+        });
+    }
+};
+
+const restoreOrderForm = async (req, res) => {
+    try {
+        const form = await OrderForm.findOneAndUpdate(
+            { _id: req.params.id, ...DELETED_FILTER },
+            {
+                isDeleted: false,
+                deletedAt: null,
+                deletedBy: null
+            },
+            { new: true }
+        );
+
+        if (!form) {
+            return res.status(404).json({
+                success: false,
+                message: 'Deleted order form not found'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'Order form retrieved successfully',
+            data: form
+        });
+    } catch (error) {
+        console.error('Restore Order Form Error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to retrieve order form',
+            error: error.message
+        });
+    }
+};
+
+const permanentDeleteOrderForm = async (req, res) => {
+    try {
+        const form = await OrderForm.findOneAndDelete({ _id: req.params.id, ...DELETED_FILTER });
+        if (!form) {
+            return res.status(404).json({
+                success: false,
+                message: 'Deleted order form not found'
+            });
+        }
+        return res.status(200).json({
+            success: true,
+            message: 'Order form permanently deleted'
+        });
+    } catch (error) {
+        console.error('Permanent Delete Order Form Error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to permanently delete order form',
             error: error.message
         });
     }
@@ -652,7 +763,7 @@ const createOrder = async (req, res) => {
 // GET ALL ORDERS
 const getOrders = async (req, res) => {
     try {
-        const allOrders = await Order.find().sort({ createdAt: -1 });
+        const allOrders = await Order.find(ACTIVE_FILTER).sort({ createdAt: -1 });
         const user = req.authUser;
         let visibleOrders = allOrders;
 
@@ -686,7 +797,7 @@ const getOrders = async (req, res) => {
 // GET SINGLE ORDER
 const getOrderById = async (req, res) => {
     try {
-        const query = getOrderQuery(req.params.id);
+        const query = activeOrderQuery(req.params.id);
         if (!query) {
             return res.status(400).json({
                 success: false,
@@ -736,7 +847,7 @@ const getOrderById = async (req, res) => {
 // UPDATE ORDER
 const updateOrder = async (req, res) => {
     try {
-        const query = getOrderQuery(req.params.id);
+        const query = activeOrderQuery(req.params.id);
         if (!query) {
             return res.status(400).json({
                 success: false,
@@ -894,7 +1005,7 @@ const updateOrderJobCard = async (req, res) => {
 
 const generateOrderReceipt = async (req, res) => {
     try {
-        const query = getOrderQuery(req.params.id);
+        const query = activeOrderQuery(req.params.id);
         if (!query) {
             return res.status(400).json({
                 success: false,
@@ -939,10 +1050,10 @@ const generateOrderReceipt = async (req, res) => {
     }
 };
 
-// DELETE ORDER
+// DELETE ORDER (soft-delete → Ex Orders)
 const deleteOrder = async (req, res) => {
     try {
-        const query = getOrderQuery(req.params.id);
+        const query = activeOrderQuery(req.params.id);
         if (!query) {
             return res.status(400).json({
                 success: false,
@@ -950,7 +1061,15 @@ const deleteOrder = async (req, res) => {
             });
         }
 
-        const order = await Order.findOneAndDelete(query);
+        const order = await Order.findOneAndUpdate(
+            query,
+            {
+                isDeleted: true,
+                deletedAt: new Date(),
+                deletedBy: getActorUserId(req)
+            },
+            { new: true }
+        );
 
         if (!order) {
             return res.status(404).json({
@@ -961,7 +1080,7 @@ const deleteOrder = async (req, res) => {
 
         res.status(200).json({
             success: true,
-            message: 'Order deleted successfully'
+            message: 'Order moved to Ex Orders'
         });
 
     } catch (error) {
@@ -973,11 +1092,106 @@ const deleteOrder = async (req, res) => {
     }
 };
 
+const getDeletedOrders = async (req, res) => {
+    try {
+        const deletedOrders = await Order.find(DELETED_FILTER).sort({ deletedAt: -1, createdAt: -1 });
+        const enriched = deletedOrders.map(o => {
+            const obj = typeof o.toObject === 'function' ? o.toObject() : { ...o };
+            obj.workflowStage = resolveWorkflowStage(obj);
+            return obj;
+        });
+
+        return res.status(200).json({
+            success: true,
+            data: enriched
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to fetch deleted orders',
+            error: error.message
+        });
+    }
+};
+
+const restoreOrder = async (req, res) => {
+    try {
+        const query = deletedOrderQuery(req.params.id);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order ID'
+            });
+        }
+
+        const order = await Order.findOneAndUpdate(
+            query,
+            {
+                isDeleted: false,
+                deletedAt: null,
+                deletedBy: null
+            },
+            { new: true }
+        );
+
+        if (!order) {
+            return res.status(404).json({
+                success: false,
+                message: 'Deleted order not found'
+            });
+        }
+
+        const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
+        obj.workflowStage = resolveWorkflowStage(obj);
+
+        return res.status(200).json({
+            success: true,
+            message: 'Order retrieved successfully',
+            data: obj
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to retrieve order',
+            error: error.message
+        });
+    }
+};
+
+const permanentDeleteOrder = async (req, res) => {
+    try {
+        const query = deletedOrderQuery(req.params.id);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order ID'
+            });
+        }
+        const order = await Order.findOneAndDelete(query);
+        if (!order) {
+            return res.status(404).json({
+                success: false,
+                message: 'Deleted order not found'
+            });
+        }
+        return res.status(200).json({
+            success: true,
+            message: 'Order permanently deleted'
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to permanently delete order',
+            error: error.message
+        });
+    }
+};
+
 // VERIFY INVENTORY & NOTIFY PC
 const verifyInventory = async (req, res) => {
     try {
         const { id } = req.params;
-        const query = getOrderQuery(id);
+        const query = activeOrderQuery(id);
         if (!query) {
             return res.status(400).json({
                 success: false,
@@ -1429,6 +1643,8 @@ const exportOrdersExcel = async (req, res) => {
             }
         }
 
+        query = mergeQuery(query, ACTIVE_FILTER);
+
         const orders = await Order.find(query).sort({ createdAt: -1 });
 
         const workbook = new ExcelJS.Workbook();
@@ -1667,6 +1883,9 @@ module.exports = {
     updateOrderForm,
     deleteOrderFormField,
     deleteOrderForm,
+    getDeletedOrderForms,
+    restoreOrderForm,
+    permanentDeleteOrderForm,
     getNextOrderId,
     getWorkflowOptions,
     createOrder,
@@ -1676,6 +1895,9 @@ module.exports = {
     updateOrderJobCard,
     generateOrderReceipt,
     deleteOrder,
+    getDeletedOrders,
+    restoreOrder,
+    permanentDeleteOrder,
     verifyInventory,
     importOrdersExcel,
     exportOrdersExcel

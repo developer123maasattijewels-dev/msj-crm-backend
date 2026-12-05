@@ -121,7 +121,7 @@ const sidebarModules = [
         group: "Sales & CRM",
         showInSidebar: true,
         actions: ["view", "create", "edit", "approve", "delete", "export", "import"],
-        description: "Jewellery orders, custom manufacturing jobs, dispatch, billing and CSV/Excel import"
+        description: "Jewellery orders, custom manufacturing jobs, dispatch, billing and CSV/Excel import. Delete moves orders to Ex Orders (not permanent)"
     },
     {
         key: "orders-view",
@@ -151,7 +151,17 @@ const sidebarModules = [
         group: "Sales & CRM",
         showInSidebar: false,
         actions: ["view", "create", "edit", "delete"],
-        description: "View templates; create/delete templates; add, edit or remove dynamic order fields"
+        description: "View templates; create templates; add, edit or remove dynamic order fields. Delete moves templates to Ex Orders (not permanent)"
+    },
+    {
+        key: "ex-orders",
+        name: "Ex Orders (Retrieve)",
+        route: "/orders",
+        parentKey: "orders",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        actions: ["view", "approve", "delete"],
+        description: "Admin-only recovery bin: view, retrieve, or permanently delete orders and form templates. Do not grant to staff unless explicitly required"
     },
     {
         key: "order-inventory",
