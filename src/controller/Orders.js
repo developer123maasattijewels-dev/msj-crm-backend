@@ -761,32 +761,181 @@ const createOrder = async (req, res) => {
 };
 
 // GET ALL ORDERS
+// const getOrders = async (req, res) => {
+//     try {
+//         const allOrders = await Order.find(ACTIVE_FILTER).sort({ createdAt: -1 });
+//         const user = req.authUser;
+//         let visibleOrders = allOrders;
+
+//         if (user && normalizeStr(user.role) !== 'admin') {
+//             const accessRecords = await Access.find({ userId: user._id })
+//                 .select('resourceKey permissions')
+//                 .lean();
+//             visibleOrders = allOrders.filter(o => canUserViewOrder(o, user, accessRecords));
+//         }
+
+//         const enriched = visibleOrders.map(o => {
+//             const obj = typeof o.toObject === 'function' ? o.toObject() : { ...o };
+//             obj.workflowStage = resolveWorkflowStage(obj);
+//             return obj;
+//         });
+
+//         res.status(200).json({
+//             success: true,
+//             data: enriched
+//         });
+
+//     } catch (error) {
+//         res.status(500).json({
+//             success: false,
+//             message: 'Failed to fetch orders',
+//             error: error.message
+//         });
+//     }
+// };
+
 const getOrders = async (req, res) => {
     try {
-        const allOrders = await Order.find(ACTIVE_FILTER).sort({ createdAt: -1 });
-        const user = req.authUser;
-        let visibleOrders = allOrders;
+        // 1. Pagination
+        const page = Math.max(
+            1,
+            parseInt(req.query.page, 10) || 1
+        );
 
-        if (user && normalizeStr(user.role) !== 'admin') {
-            const accessRecords = await Access.find({ userId: user._id })
-                .select('resourceKey permissions')
-                .lean();
-            visibleOrders = allOrders.filter(o => canUserViewOrder(o, user, accessRecords));
+        const limit = Math.min(
+            100,
+            Math.max(1, parseInt(req.query.limit, 10) || 25)
+        );
+
+        const skip = (page - 1) * limit;
+
+        const user = req.authUser;
+        const isAdmin = normalizeStr(user?.role) === 'admin';
+
+        // 2. Base query
+        const query = {
+            isDeleted: { $ne: true }
+        };
+
+        // 3. Search filter
+        const search = String(req.query.search || '').trim();
+
+        if (search) {
+            const escapedSearch = search.replace(
+                /[.*+?^${}()|[\]\\]/g,
+                '\\$&'
+            );
+
+            const searchRegex = new RegExp(escapedSearch, 'i');
+
+            query.$or = [
+                { orderId: searchRegex },
+                { customer: searchRegex },
+                { product: searchRegex },
+                { phone: searchRegex },
+                { crmName: searchRegex },
+                { crmEmail: searchRegex }
+            ];
         }
 
-        const enriched = visibleOrders.map(o => {
-            const obj = typeof o.toObject === 'function' ? o.toObject() : { ...o };
-            obj.workflowStage = resolveWorkflowStage(obj);
-            return obj;
-        });
+        // 4. Status filter
+        if (req.query.status) {
+            query.status = String(req.query.status).trim();
+        }
 
-        res.status(200).json({
+        // 5. Date filter
+        if (req.query.startDate || req.query.endDate) {
+            query.createdAt = {};
+
+            if (req.query.startDate) {
+                const startDate = new Date(req.query.startDate);
+
+                if (Number.isNaN(startDate.getTime())) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'Invalid start date'
+                    });
+                }
+
+                query.createdAt.$gte = startDate;
+            }
+
+            if (req.query.endDate) {
+                const endDate = new Date(req.query.endDate);
+
+                if (Number.isNaN(endDate.getTime())) {
+                    return res.status(400).json({
+                        success: false,
+                        message: 'Invalid end date'
+                    });
+                }
+
+                endDate.setHours(23, 59, 59, 999);
+                query.createdAt.$lte = endDate;
+            }
+        }
+
+        // 6. Load access permissions
+        let accessRecords = [];
+
+        if (user && !isAdmin) {
+            accessRecords = await Access.find({
+                userId: user._id
+            })
+                .select('resourceKey permissions')
+                .lean();
+        }
+
+        // 7. Fetch orders and count in parallel
+        const [orders, total] = await Promise.all([
+            Order.find(query)
+                .select('-images -customFields')
+                .sort({
+                    createdAt: -1,
+                    _id: -1
+                })
+                .skip(skip)
+                .limit(limit)
+                .lean(),
+
+            Order.countDocuments(query)
+        ]);
+
+        // 8. Preserve existing visibility permissions
+        let visibleOrders = orders;
+
+        if (user && !isAdmin) {
+            visibleOrders = orders.filter(order =>
+                canUserViewOrder(order, user, accessRecords)
+            );
+        }
+
+        // 9. Resolve workflow stage
+        const enrichedOrders = visibleOrders.map(order => ({
+            ...order,
+            workflowStage: resolveWorkflowStage(order)
+        }));
+
+        // 10. Response
+        const totalPages = Math.ceil(total / limit);
+
+        return res.status(200).json({
             success: true,
-            data: enriched
+            data: enrichedOrders,
+            pagination: {
+                total,
+                page,
+                limit,
+                totalPages,
+                hasNextPage: page < totalPages,
+                hasPrevPage: page > 1
+            }
         });
 
     } catch (error) {
-        res.status(500).json({
+        console.error('[Orders] Get Orders Error:', error);
+
+        return res.status(500).json({
             success: false,
             message: 'Failed to fetch orders',
             error: error.message
