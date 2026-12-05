@@ -199,5 +199,15 @@ const orderSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
+// Indexes for fast filtering, sorting, and permission-scoped pagination
+orderSchema.index({ isDeleted: 1, createdAt: -1, _id: -1 });
+orderSchema.index({ isDeleted: 1, status: 1, createdAt: -1 });
+orderSchema.index({ isDeleted: 1, payment: 1, createdAt: -1 });
+orderSchema.index({ isDeleted: 1, workflowStage: 1, createdAt: -1 });
+orderSchema.index({ isDeleted: 1, amount: -1, createdAt: -1 });
+orderSchema.index({ createdBy: 1 });
+orderSchema.index({ crmEmail: 1 });
+orderSchema.index({ jobCardNo: 1 });
+
 const Order = mongoose.model('Order', orderSchema);
 module.exports = Order;

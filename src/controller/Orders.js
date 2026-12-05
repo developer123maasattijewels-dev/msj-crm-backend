@@ -322,12 +322,11 @@ const createOrderForm = async (req, res) => {
 // GET ALL ORDER FORMS
 const getOrderForms = async (req, res) => {
     try {
-        const forms = await OrderForm.find(ACTIVE_FILTER).sort({ createdAt: -1 });
-        const sanitized = forms.map(form => {
-            const obj = form.toObject();
-            obj.fields = stripEntryDateFields(obj.fields);
-            return obj;
-        });
+        const forms = await OrderForm.find(ACTIVE_FILTER).sort({ createdAt: -1 }).lean();
+        const sanitized = forms.map(form => ({
+            ...form,
+            fields: stripEntryDateFields(form.fields)
+        }));
 
         return res.status(200).json({
             success: true,
@@ -805,8 +804,77 @@ const createOrder = async (req, res) => {
 //     }
 // };
 
+const escapeRegex = (str = '') => String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const buildCategoryMatch = (field, userDesig) => {
+    const allowed = [
+        { [field]: { $exists: false } },
+        { [field]: null },
+        { [field]: '' },
+        { [field]: /^(all|any)$/i }
+    ];
+    if (userDesig) {
+        allowed.push({ [field]: new RegExp(`^${escapeRegex(userDesig)}$`, 'i') });
+    }
+    return { $or: allowed };
+};
+
+const buildOrderVisibilityQuery = (user, accessRecords = []) => {
+    if (!user || !user._id) {
+        return { _id: null };
+    }
+    if (normalizeStr(user.role) === 'admin') {
+        return {};
+    }
+
+    const orConditions = [
+        { workflowStage: 'completed' },
+        { jobCardNo: { $exists: true, $nin: ['', null] } },
+        { createdBy: user._id }
+    ];
+
+    const userEmail = normalizeStr(user.email);
+    if (userEmail) {
+        orConditions.push({
+            crmEmail: new RegExp(`^${escapeRegex(userEmail)}$`, 'i')
+        });
+    }
+
+    const userDesig = normalizeStr(user.designation);
+    const isInv = isInventoryUser(user, accessRecords);
+    const isJC = isJobCardUser(user, accessRecords);
+
+    if (isInv) {
+        orConditions.push(buildCategoryMatch('inventoryCategory', userDesig));
+    }
+
+    if (isJC) {
+        orConditions.push({
+            $and: [
+                {
+                    $or: [
+                        { workflowStage: 'pending_jobcard' },
+                        { 'inventoryDetails.submittedToPC': true }
+                    ]
+                },
+                buildCategoryMatch('jobCardCategory', userDesig)
+            ]
+        });
+    }
+
+    return { $or: orConditions };
+};
+
 const getOrders = async (req, res) => {
     try {
+        const user = req.authUser;
+        if (!user || !user._id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required'
+            });
+        }
+
         // 1. Pagination
         const page = Math.max(
             1,
@@ -814,121 +882,224 @@ const getOrders = async (req, res) => {
         );
 
         const limit = Math.min(
-            100,
+            200,
             Math.max(1, parseInt(req.query.limit, 10) || 25)
         );
 
         const skip = (page - 1) * limit;
+        const isAdmin = normalizeStr(user.role) === 'admin';
 
-        const user = req.authUser;
-        const isAdmin = normalizeStr(user?.role) === 'admin';
+        // 2. Load access permissions first so filtering happens in MongoDB before pagination
+        let accessRecords = [];
+        if (!isAdmin) {
+            accessRecords = await Access.find({ userId: user._id })
+                .select('resourceKey permissions')
+                .lean();
+        }
 
-        // 2. Base query
-        const query = {
-            isDeleted: { $ne: true }
-        };
+        const visibilityQuery = buildOrderVisibilityQuery(user, accessRecords);
+        const baseVisibilityQuery = mergeQuery(ACTIVE_FILTER, visibilityQuery);
 
-        // 3. Search filter
+        // 3. Build filter conditions
+        const filterConditions = [];
+
+        // Search filter
         const search = String(req.query.search || '').trim();
-
         if (search) {
-            const escapedSearch = search.replace(
-                /[.*+?^${}()|[\]\\]/g,
-                '\\$&'
-            );
-
-            const searchRegex = new RegExp(escapedSearch, 'i');
-
-            query.$or = [
-                { orderId: searchRegex },
-                { customer: searchRegex },
-                { product: searchRegex },
-                { phone: searchRegex },
-                { crmName: searchRegex },
-                { crmEmail: searchRegex }
-            ];
+            const searchRegex = new RegExp(escapeRegex(search), 'i');
+            filterConditions.push({
+                $or: [
+                    { orderId: searchRegex },
+                    { customer: searchRegex },
+                    { product: searchRegex },
+                    { phone: searchRegex },
+                    { crmName: searchRegex },
+                    { crmEmail: searchRegex },
+                    { jobCardNo: searchRegex },
+                    { 'customFields.Client Code': searchRegex },
+                    { 'customFields.clientCode': searchRegex },
+                    { 'customFields.Customer Name': searchRegex },
+                    { 'customFields.Product Name': searchRegex },
+                    { 'customFields.Job Card No': searchRegex }
+                ]
+            });
         }
 
-        // 4. Status filter
-        if (req.query.status) {
-            query.status = String(req.query.status).trim();
+        // Status filter (supports 'all', 'receipt', and case-insensitive order statuses)
+        const statusParam = String(req.query.status || '').trim();
+        if (statusParam && statusParam.toLowerCase() !== 'all') {
+            if (statusParam.toLowerCase() === 'receipt') {
+                filterConditions.push({
+                    $or: [
+                        { hasReceipt: true },
+                        { receipt: true },
+                        { generateReceipt: true },
+                        { receiptNo: { $exists: true, $nin: ['', null] } }
+                    ]
+                });
+            } else {
+                filterConditions.push({
+                    status: new RegExp(`^${escapeRegex(statusParam)}$`, 'i')
+                });
+            }
         }
 
-        // 5. Date filter
+        // Payment filter
+        const paymentParam = String(req.query.payment || '').trim();
+        if (paymentParam && paymentParam.toLowerCase() !== 'all') {
+            filterConditions.push({
+                payment: new RegExp(`^${escapeRegex(paymentParam)}$`, 'i')
+            });
+        }
+
+        // Job card filter
+        const jobCardParam = String(req.query.jobCard || '').trim();
+        if (jobCardParam) {
+            const jcRegex = new RegExp(escapeRegex(jobCardParam), 'i');
+            filterConditions.push({
+                $or: [
+                    { jobCardNo: jcRegex },
+                    { 'customFields.Job Card No': jcRegex },
+                    { 'customFields.Job Card Number': jcRegex },
+                    { 'customFields.jobCardNo': jcRegex }
+                ]
+            });
+        }
+
+        // Date filter
         if (req.query.startDate || req.query.endDate) {
-            query.createdAt = {};
+            const createdAtFilter = {};
 
             if (req.query.startDate) {
                 const startDate = new Date(req.query.startDate);
-
                 if (Number.isNaN(startDate.getTime())) {
                     return res.status(400).json({
                         success: false,
                         message: 'Invalid start date'
                     });
                 }
-
-                query.createdAt.$gte = startDate;
+                createdAtFilter.$gte = startDate;
             }
 
             if (req.query.endDate) {
                 const endDate = new Date(req.query.endDate);
-
                 if (Number.isNaN(endDate.getTime())) {
                     return res.status(400).json({
                         success: false,
                         message: 'Invalid end date'
                     });
                 }
-
                 endDate.setHours(23, 59, 59, 999);
-                query.createdAt.$lte = endDate;
+                createdAtFilter.$lte = endDate;
             }
+
+            filterConditions.push({ createdAt: createdAtFilter });
         }
 
-        // 6. Load access permissions
-        let accessRecords = [];
+        const finalQuery = filterConditions.length > 0
+            ? mergeQuery(baseVisibilityQuery, { $and: filterConditions })
+            : baseVisibilityQuery;
 
-        if (user && !isAdmin) {
-            accessRecords = await Access.find({
-                userId: user._id
-            })
-                .select('resourceKey permissions')
-                .lean();
+        // 4. Sort order
+        const sortBy = String(req.query.sortBy || 'newest').trim().toLowerCase();
+        let sortSpec = { createdAt: -1, _id: -1 };
+        if (sortBy === 'oldest') {
+            sortSpec = { createdAt: 1, _id: 1 };
+        } else if (sortBy === 'amount_high') {
+            sortSpec = { amount: -1, createdAt: -1, _id: -1 };
+        } else if (sortBy === 'amount_low') {
+            sortSpec = { amount: 1, createdAt: -1, _id: -1 };
         }
 
-        // 7. Fetch orders and count in parallel
-        const [orders, total] = await Promise.all([
-            Order.find(query)
-                .select('-images -customFields')
-                .sort({
-                    createdAt: -1,
-                    _id: -1
-                })
+        // 5. Fetch paginated orders (with customFields, without heavy images), exact total, and summary counts in parallel
+        const [orders, total, summaryAgg] = await Promise.all([
+            Order.find(finalQuery)
+                .select('-images')
+                .sort(sortSpec)
                 .skip(skip)
                 .limit(limit)
                 .lean(),
 
-            Order.countDocuments(query)
+            Order.countDocuments(finalQuery),
+
+            Order.aggregate([
+                { $match: baseVisibilityQuery },
+                {
+                    $group: {
+                        _id: null,
+                        all: { $sum: 1 },
+                        processing: {
+                            $sum: {
+                                $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'processing'] }, 1, 0]
+                            }
+                        },
+                        packed: {
+                            $sum: {
+                                $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'packed'] }, 1, 0]
+                            }
+                        },
+                        shipped: {
+                            $sum: {
+                                $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'shipped'] }, 1, 0]
+                            }
+                        },
+                        delivered: {
+                            $sum: {
+                                $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'delivered'] }, 1, 0]
+                            }
+                        },
+                        cancelled: {
+                            $sum: {
+                                $cond: [{ $eq: [{ $toLower: { $ifNull: ['$status', ''] } }, 'cancelled'] }, 1, 0]
+                            }
+                        },
+                        receipt: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $or: [
+                                            { $eq: ['$hasReceipt', true] },
+                                            { $ne: [{ $ifNull: ['$receiptNo', ''] }, ''] }
+                                        ]
+                                    },
+                                    1,
+                                    0
+                                ]
+                            }
+                        },
+                        paidRevenue: {
+                            $sum: {
+                                $cond: [
+                                    { $eq: [{ $toLower: { $ifNull: ['$payment', ''] } }, 'paid'] },
+                                    { $ifNull: ['$amount', 0] },
+                                    0
+                                ]
+                            }
+                        }
+                    }
+                }
+            ])
         ]);
 
-        // 8. Preserve existing visibility permissions
-        let visibleOrders = orders;
-
-        if (user && !isAdmin) {
-            visibleOrders = orders.filter(order =>
-                canUserViewOrder(order, user, accessRecords)
-            );
-        }
-
-        // 9. Resolve workflow stage
-        const enrichedOrders = visibleOrders.map(order => ({
+        // 6. Resolve workflow stage
+        const enrichedOrders = orders.map(order => ({
             ...order,
             workflowStage: resolveWorkflowStage(order)
         }));
 
-        // 10. Response
-        const totalPages = Math.ceil(total / limit);
+        const stats = summaryAgg[0] || {
+            all: 0,
+            processing: 0,
+            packed: 0,
+            shipped: 0,
+            delivered: 0,
+            cancelled: 0,
+            receipt: 0,
+            paidRevenue: 0
+        };
+
+        const pendingOrders = (stats.processing || 0) + (stats.packed || 0) + (stats.shipped || 0);
+        const totalPages = Math.max(1, Math.ceil(total / limit));
 
         return res.status(200).json({
             success: true,
@@ -940,6 +1111,21 @@ const getOrders = async (req, res) => {
                 totalPages,
                 hasNextPage: page < totalPages,
                 hasPrevPage: page > 1
+            },
+            summary: {
+                totalOrders: stats.all || 0,
+                paidRevenue: stats.paidRevenue || 0,
+                pendingOrders,
+                deliveredOrders: stats.delivered || 0,
+                statusCounts: {
+                    all: stats.all || 0,
+                    processing: stats.processing || 0,
+                    packed: stats.packed || 0,
+                    shipped: stats.shipped || 0,
+                    delivered: stats.delivered || 0,
+                    cancelled: stats.cancelled || 0,
+                    receipt: stats.receipt || 0
+                }
             }
         });
 
@@ -957,15 +1143,43 @@ const getOrders = async (req, res) => {
 // GET SINGLE ORDER
 const getOrderById = async (req, res) => {
     try {
-        const query = activeOrderQuery(req.params.id);
-        if (!query) {
+        const user = req.authUser;
+        if (!user || !user._id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required'
+            });
+        }
+
+        const rawId = String(req.params.id || '').trim();
+        if (!rawId) {
             return res.status(400).json({
                 success: false,
                 message: 'Invalid order ID'
             });
         }
 
-        const order = await Order.findOne(query);
+        const excludeImages = String(req.query.excludeImages || '') === '1';
+        const onlyImages = String(req.query.onlyImages || '') === '1';
+
+        let projection = '';
+        if (onlyImages) {
+            projection = '_id orderId images createdBy crmEmail workflowStage jobCardNo inventoryCategory jobCardCategory inventoryDetails.submittedToPC';
+        } else if (excludeImages) {
+            projection = '-images';
+        }
+
+        let order = null;
+        if (mongoose.Types.ObjectId.isValid(rawId)) {
+            const q = Order.findOne({ _id: rawId, ...ACTIVE_FILTER });
+            if (projection) q.select(projection);
+            order = await q.lean();
+        }
+        if (!order) {
+            const q = Order.findOne({ orderId: rawId, ...ACTIVE_FILTER });
+            if (projection) q.select(projection);
+            order = await q.lean();
+        }
 
         if (!order) {
             return res.status(404).json({
@@ -974,8 +1188,7 @@ const getOrderById = async (req, res) => {
             });
         }
 
-        const user = req.authUser;
-        if (user && normalizeStr(user.role) !== 'admin') {
+        if (normalizeStr(user.role) !== 'admin') {
             const accessRecords = await Access.find({ userId: user._id })
                 .select('resourceKey permissions')
                 .lean();
@@ -987,16 +1200,25 @@ const getOrderById = async (req, res) => {
             }
         }
 
-        const obj = typeof order.toObject === 'function' ? order.toObject() : { ...order };
-        obj.workflowStage = resolveWorkflowStage(obj);
+        if (onlyImages) {
+            return res.status(200).json({
+                success: true,
+                data: {
+                    _id: order._id,
+                    images: Array.isArray(order.images) ? order.images : []
+                }
+            });
+        }
 
-        res.status(200).json({
+        order.workflowStage = resolveWorkflowStage(order);
+
+        return res.status(200).json({
             success: true,
-            data: obj
+            data: order
         });
 
     } catch (error) {
-        res.status(500).json({
+        return res.status(500).json({
             success: false,
             message: 'Failed to fetch order',
             error: error.message
