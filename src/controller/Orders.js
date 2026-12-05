@@ -670,6 +670,17 @@ const createOrder = async (req, res) => {
             }
         }
 
+        // Avoid storing the same image array twice in customFields and the
+        // dedicated order.images field. Keep dynamic form values under their
+        // field ID and label unchanged for backward compatibility.
+        if (
+            Array.isArray(cleanCustomFields?.images) &&
+            orderImages.length > 0 &&
+            JSON.stringify(cleanCustomFields.images) === JSON.stringify(orderImages)
+        ) {
+            delete cleanCustomFields.images;
+        }
+
         let order = null;
         let lastDuplicateErr = null;
         for (let attempt = 0; attempt < 5; attempt++) {
