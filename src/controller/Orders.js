@@ -13,6 +13,7 @@ const {
     notifyInventoryVerified,
     notifyJobCardCreated
 } = require('../comman/notificationService');
+const { uploadOrderImagesToCloudinary } = require('../utils/cloudinaryUpload');
 
 const normalizeStr = (val = '') => String(val || '').trim().toLowerCase();
 
@@ -680,6 +681,13 @@ const createOrder = async (req, res) => {
             delete cleanCustomFields.images;
         }
 
+        // Upload any base64 images to Cloudinary so MongoDB only stores lightweight HTTPS URLs
+        const cloudResult = await uploadOrderImagesToCloudinary(orderImages, cleanCustomFields, 'msj-crm/orders');
+        orderImages = Array.isArray(cloudResult.images) ? cloudResult.images : orderImages;
+        const uploadedCustomFields = cloudResult.customFields || cleanCustomFields;
+        Object.keys(cleanCustomFields).forEach((k) => delete cleanCustomFields[k]);
+        Object.assign(cleanCustomFields, uploadedCustomFields);
+
         let order = null;
         let lastDuplicateErr = null;
         for (let attempt = 0; attempt < 5; attempt++) {
@@ -1288,6 +1296,21 @@ const updateOrder = async (req, res) => {
 
         if (updateData.customFields) {
             updateData.customFields = mergedCustomFields;
+        }
+
+        // Upload any new base64 images to Cloudinary (existing URLs are untouched)
+        if (updateData.images !== undefined || updateData.customFields !== undefined) {
+            const cloudResult = await uploadOrderImagesToCloudinary(
+                updateData.images,
+                updateData.customFields,
+                'msj-crm/orders'
+            );
+            if (updateData.images !== undefined) {
+                updateData.images = cloudResult.images;
+            }
+            if (updateData.customFields !== undefined) {
+                updateData.customFields = cloudResult.customFields;
+            }
         }
 
         const incomingJobCardNo =
