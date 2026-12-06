@@ -1011,10 +1011,26 @@ const getOrders = async (req, res) => {
             sortSpec = { amount: 1, createdAt: -1, _id: -1 };
         }
 
-        // 5. Fetch paginated orders (with customFields, without heavy images), exact total, and summary counts in parallel
+        // 5. Fetch paginated orders (with customFields, without heavy images/definitions), exact total, and summary counts in parallel
+        const skipSummary = String(req.query.skipSummary || '') === '1';
+        const stripBase64FromCustomFields = (cf) => {
+            if (!cf || typeof cf !== 'object') return cf;
+            const out = {};
+            for (const [k, v] of Object.entries(cf)) {
+                if (typeof v === 'string' && v.startsWith('data:image/')) continue;
+                if (Array.isArray(v)) {
+                    const filtered = v.filter(item => !(typeof item === 'string' && item.startsWith('data:image/')));
+                    if (filtered.length > 0) out[k] = filtered;
+                    continue;
+                }
+                out[k] = v;
+            }
+            return out;
+        };
+
         const [orders, total, summaryAgg] = await Promise.all([
             Order.find(finalQuery)
-                .select('-images')
+                .select('-images -customFieldDefinitions')
                 .sort(sortSpec)
                 .skip(skip)
                 .limit(limit)
@@ -1022,7 +1038,9 @@ const getOrders = async (req, res) => {
 
             Order.countDocuments(finalQuery),
 
-            Order.aggregate([
+            skipSummary
+                ? Promise.resolve(null)
+                : Order.aggregate([
                 { $match: baseVisibilityQuery },
                 {
                     $group: {
@@ -1081,27 +1099,18 @@ const getOrders = async (req, res) => {
             ])
         ]);
 
-        // 6. Resolve workflow stage
+        // 6. Resolve workflow stage and strip any heavy base64 strings from customFields
         const enrichedOrders = orders.map(order => ({
             ...order,
+            customFields: stripBase64FromCustomFields(order.customFields),
             workflowStage: resolveWorkflowStage(order)
         }));
 
-        const stats = summaryAgg[0] || {
-            all: 0,
-            processing: 0,
-            packed: 0,
-            shipped: 0,
-            delivered: 0,
-            cancelled: 0,
-            receipt: 0,
-            paidRevenue: 0
-        };
-
-        const pendingOrders = (stats.processing || 0) + (stats.packed || 0) + (stats.shipped || 0);
+        const stats = (Array.isArray(summaryAgg) && summaryAgg[0]) ? summaryAgg[0] : null;
+        const pendingOrders = stats ? ((stats.processing || 0) + (stats.packed || 0) + (stats.shipped || 0)) : 0;
         const totalPages = Math.max(1, Math.ceil(total / limit));
 
-        return res.status(200).json({
+        const responsePayload = {
             success: true,
             data: enrichedOrders,
             pagination: {
@@ -1111,8 +1120,11 @@ const getOrders = async (req, res) => {
                 totalPages,
                 hasNextPage: page < totalPages,
                 hasPrevPage: page > 1
-            },
-            summary: {
+            }
+        };
+
+        if (stats) {
+            responsePayload.summary = {
                 totalOrders: stats.all || 0,
                 paidRevenue: stats.paidRevenue || 0,
                 pendingOrders,
@@ -1126,8 +1138,10 @@ const getOrders = async (req, res) => {
                     cancelled: stats.cancelled || 0,
                     receipt: stats.receipt || 0
                 }
-            }
-        });
+            };
+        }
+
+        return res.status(200).json(responsePayload);
 
     } catch (error) {
         console.error('[Orders] Get Orders Error:', error);
@@ -1476,12 +1490,14 @@ const deleteOrder = async (req, res) => {
 
 const getDeletedOrders = async (req, res) => {
     try {
-        const deletedOrders = await Order.find(DELETED_FILTER).sort({ deletedAt: -1, createdAt: -1 });
-        const enriched = deletedOrders.map(o => {
-            const obj = typeof o.toObject === 'function' ? o.toObject() : { ...o };
-            obj.workflowStage = resolveWorkflowStage(obj);
-            return obj;
-        });
+        const deletedOrders = await Order.find(DELETED_FILTER)
+            .select('-images -customFieldDefinitions')
+            .sort({ deletedAt: -1, createdAt: -1 })
+            .lean();
+        const enriched = deletedOrders.map(obj => ({
+            ...obj,
+            workflowStage: resolveWorkflowStage(obj)
+        }));
 
         return res.status(200).json({
             success: true,

@@ -101,6 +101,12 @@ const leadSchema = new mongoose.Schema(
     }
 );
 
+leadSchema.index({ createdAt: -1 });
+leadSchema.index({ status: 1, createdAt: -1 });
+leadSchema.index({ assignedTo: 1, createdAt: -1 });
+leadSchema.index({ email: 1 });
+leadSchema.index({ phone: 1 });
+
 const leadsmodel = mongoose.model('Lead', leadSchema);
 
 module.exports = leadsmodel;

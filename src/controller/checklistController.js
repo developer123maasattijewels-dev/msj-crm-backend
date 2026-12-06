@@ -141,7 +141,7 @@ const addChecklist = async (req, res) => {
 
 const getChecklists = async (_req, res) => {
     try {
-        const checklists = await populatePeople(Checklists.find({}).sort({ createdAt: -1 }));
+        const checklists = await populatePeople(Checklists.find({}).sort({ createdAt: -1 })).lean();
         return res.status(200).json({ success: true, data: checklists });
     } catch (error) {
         console.error("Error fetching checklists:", error);
@@ -154,7 +154,7 @@ const getChecklistById = async (req, res) => {
         if (!mongoose.isValidObjectId(req.params.id)) {
             return res.status(400).json({ success: false, message: "Invalid checklist ID." });
         }
-        const checklist = await populatePeople(Checklists.findById(req.params.id));
+        const checklist = await populatePeople(Checklists.findById(req.params.id)).lean();
         if (!checklist) {
             return res.status(404).json({ success: false, message: "Checklist not found." });
         }

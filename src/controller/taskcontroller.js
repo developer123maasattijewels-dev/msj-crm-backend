@@ -249,11 +249,11 @@ const getTask = async (req, res) => {
         const tasks = await Tasks.find(query)
             .populate("relatedLead", "name phone email source interestedProduct status")
             .populate("assignedTo", "name email designation department role image")
-            .sort({ createdAt: -1 });
+            .sort({ createdAt: -1 })
+            .lean();
 
         // Ensure every task document has taskId and status for front-end stability
-        const normalizedTasks = tasks.map((task) => {
-            const obj = task.toObject();
+        const normalizedTasks = tasks.map((obj) => {
             if (!obj.taskId) {
                 obj.taskId = `TSK-${obj._id.toString().slice(-4).toUpperCase()}`;
             }

@@ -41,7 +41,7 @@ const addParty = async (req, res) => {
 
 const getParties = async (_req, res) => {
     try {
-        const parties = await Party.find().sort({ createdAt: -1 })
+        const parties = await Party.find().sort({ createdAt: -1 }).lean()
         return res.status(200).json({ success: true, parties })
     } catch (error) {
         return res.status(500).json({

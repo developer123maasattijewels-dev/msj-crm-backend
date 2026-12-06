@@ -77,6 +77,10 @@ const userSchema = new mongoose.Schema(
 );
 
 
+userSchema.index({ department: 1 });
+userSchema.index({ role: 1 });
+userSchema.index({ isOnline: 1 });
+
 const Users = new mongoose.model('User', userSchema);
 
 module.exports = Users

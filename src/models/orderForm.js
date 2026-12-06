@@ -69,4 +69,6 @@ const orderFormSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
+orderFormSchema.index({ isDeleted: 1, createdAt: -1 });
+
 module.exports = mongoose.model('OrderForm', orderFormSchema);

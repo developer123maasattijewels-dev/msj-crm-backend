@@ -43,7 +43,7 @@ const addLeads = async (req, res) => {
 }
 const getLeads = async (req, res) => {
     try {
-        const get = await leadsmodel.find()
+        const get = await leadsmodel.find().sort({ createdAt: -1 }).lean()
         res.status(200).json({ message: 'Leads Get Successfully', Leads: get })
     } catch (error) {
         res.status(500).json({
@@ -55,7 +55,7 @@ const getLeads = async (req, res) => {
 const getLeadsId = async (req, res) => {
     try {
         const { id } = req.params
-        const get = await leadsmodel.findById(id)
+        const get = await leadsmodel.findById(id).lean()
         res.status(200).json({ message: 'Leads Get id  Successfully', Leads: get })
     } catch (error) {
         res.status(500).json({

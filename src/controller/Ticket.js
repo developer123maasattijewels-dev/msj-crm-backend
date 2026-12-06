@@ -185,32 +185,35 @@ const getAllTickets = async (req, res) => {
     const limitNum = parseInt(limit, 10) || 100;
     const skip = (pageNum - 1) * limitNum;
 
-    // Fetch tickets sorted newest first
-    const [tickets, totalCount] = await Promise.all([
+    // Fetch tickets, filtered count, and status counts in parallel (single aggregation for counts)
+    const [tickets, totalCount, countAgg] = await Promise.all([
       Tickets.find(filter)
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limitNum)
         .lean(),
       Tickets.countDocuments(filter),
+      Tickets.aggregate([
+        {
+          $group: {
+            _id: null,
+            total: { $sum: 1 },
+            open: { $sum: { $cond: [{ $eq: ['$status', 'Open'] }, 1, 0] } },
+            progress: { $sum: { $cond: [{ $eq: ['$status', 'In Progress'] }, 1, 0] } },
+            resolved: { $sum: { $cond: [{ $in: ['$status', ['Resolved', 'Closed']] }, 1, 0] } },
+            unassigned: { $sum: { $cond: [{ $eq: ['$assignee', 'Unassigned'] }, 1, 0] } },
+          },
+        },
+      ]),
     ]);
 
-    // Compute status counts for toolbar/dashboard tabs
-    const [totalTickets, openCount, progressCount, resolvedCount, unassignedCount] =
-      await Promise.all([
-        Tickets.countDocuments(),
-        Tickets.countDocuments({ status: 'Open' }),
-        Tickets.countDocuments({ status: 'In Progress' }),
-        Tickets.countDocuments({ status: { $in: ['Resolved', 'Closed'] } }),
-        Tickets.countDocuments({ assignee: 'Unassigned' }),
-      ]);
-
+    const agg = countAgg[0] || {};
     const counts = {
-      total: totalTickets,
-      open: openCount,
-      progress: progressCount,
-      resolved: resolvedCount,
-      unassigned: unassignedCount,
+      total: agg.total || 0,
+      open: agg.open || 0,
+      progress: agg.progress || 0,
+      resolved: agg.resolved || 0,
+      unassigned: agg.unassigned || 0,
       myTickets: 0,
     };
 

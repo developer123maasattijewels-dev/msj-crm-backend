@@ -94,7 +94,7 @@ const add = async (req, res) => {
 
 const get = async (_req, res) => {
     try {
-        const users = await Users.find().select('-password');
+        const users = await Users.find().select('-password').lean();
         const sanitized = users.map(sanitizeUser);
         res.status(200).json({ message: 'User Get Succesfully', User: sanitized });
     } catch (error) {
@@ -109,7 +109,7 @@ const getByid = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Invalid user ID.' });
         }
 
-        const user = await Users.findById(id).select('-password');
+        const user = await Users.findById(id).select('-password').lean();
         if (!user) {
             return res.status(404).json({ success: false, message: 'User not found.' });
         }

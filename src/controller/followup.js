@@ -217,13 +217,15 @@ exports.getFollowUps = async (req, res) => {
     const currentPage = Math.max(1, Number(page) || 1);
     const pageLimit = Math.max(1, Math.min(100, Number(limit) || 10));
 
-    const total = await FollowUp.countDocuments(filter);
-
-    const followUps = await FollowUp.find(filter)
-      .populate('createdBy', 'name email department designation')
-      .sort({ createdAt: -1 })
-      .skip((currentPage - 1) * pageLimit)
-      .limit(pageLimit);
+    const [total, followUps] = await Promise.all([
+      FollowUp.countDocuments(filter),
+      FollowUp.find(filter)
+        .populate('createdBy', 'name email department designation')
+        .sort({ createdAt: -1 })
+        .skip((currentPage - 1) * pageLimit)
+        .limit(pageLimit)
+        .lean()
+    ]);
 
     res.status(200).json({
       success: true,

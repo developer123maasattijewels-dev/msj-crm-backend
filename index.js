@@ -2,6 +2,7 @@ require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 
 const http = require('http')
 const path = require('path')
+const zlib = require('zlib')
 const express = require('express')
 const cors = require('cors')
 const connectDB = require('./src/config/db')
@@ -31,6 +32,36 @@ const app = express()
 app.use(express.json({ limit: '50mb' }))
 app.use(express.urlencoded({ limit: '50mb', extended: true }))
 app.use(cors())
+app.use((req, res, next) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!acceptEncoding.includes('gzip')) return next();
+
+    const originalJson = res.json.bind(res);
+    res.json = (body) => {
+        if (res.headersSent) return originalJson(body);
+        let payload;
+        try {
+            payload = JSON.stringify(body);
+        } catch {
+            return originalJson(body);
+        }
+        if (!payload || payload.length < 1024) {
+            return originalJson(body);
+        }
+        zlib.gzip(Buffer.from(payload, 'utf8'), (err, compressed) => {
+            if (err || res.headersSent) {
+                return originalJson(body);
+            }
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.setHeader('Content-Length', compressed.length);
+            return res.end(compressed);
+        });
+        return res;
+    };
+    return next();
+});
 app.use('/uploads', express.static(path.join(__dirname, 'public', 'Uploads')))
 
 connectDB()

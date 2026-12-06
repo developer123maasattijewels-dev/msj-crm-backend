@@ -48,4 +48,8 @@ const partySchema = new mongoose.Schema(
     { timestamps: true }
 )
 
+partySchema.index({ createdAt: -1 });
+partySchema.index({ partyName: 1 });
+partySchema.index({ email: 1 });
+
 module.exports = mongoose.model('Party', partySchema)

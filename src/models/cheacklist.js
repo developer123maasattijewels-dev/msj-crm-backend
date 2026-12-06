@@ -65,4 +65,9 @@ const checklistSchema = new mongoose.Schema({
     isActive: { type: Boolean, default: true }
 }, { timestamps: true })
 
+checklistSchema.index({ createdAt: -1 })
+checklistSchema.index({ assignedTo: 1, createdAt: -1 })
+checklistSchema.index({ status: 1, createdAt: -1 })
+checklistSchema.index({ isActive: 1, createdAt: -1 })
+
 module.exports = mongoose.models.Cheacklist || mongoose.model('Cheacklist', checklistSchema)

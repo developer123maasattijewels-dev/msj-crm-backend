@@ -152,6 +152,10 @@ const taskSchema = new mongoose.Schema(
 );
 
 taskSchema.index({ checklistOccurrenceKey: 1 }, { unique: true, sparse: true });
+taskSchema.index({ createdAt: -1 });
+taskSchema.index({ assignedTo: 1, createdAt: -1 });
+taskSchema.index({ status: 1, createdAt: -1 });
+taskSchema.index({ taskType: 1, createdAt: -1 });
 
 // Auto-generate taskId if not provided
 taskSchema.pre('save', async function () {
