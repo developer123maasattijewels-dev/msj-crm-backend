@@ -629,16 +629,26 @@ const getActivePresence = async (req, res) => {
         return res.status(500).json({ success: false, message: 'Could not fetch active users.' });
     }
 };
+
 const getChatRecipients = async (req, res) => {
     try {
-        const currentUserId = req.user._id;
+        // Authenticate middleware sets req.authUser
+        const currentUserId = req.authUser?._id;
 
-        const users = await User.find({
+        if (!currentUserId) {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication required."
+            });
+        }
+
+        // Fetch all team members except logged-in user
+        const users = await Users.find({
             _id: { $ne: currentUserId }
         })
-        .select('_id name designation department role image')
-        .sort({ name: 1 })
-        .lean();
+            .select("_id name email designation department role image")
+            .sort({ name: 1 })
+            .lean();
 
         return res.status(200).json({
             success: true,
@@ -646,12 +656,16 @@ const getChatRecipients = async (req, res) => {
         });
 
     } catch (error) {
+        console.error("Get chat recipients error:", error);
+
         return res.status(500).json({
             success: false,
-            message: error.message
+            message: "Unable to fetch chat recipients.",
+            error: error.message
         });
     }
 };
+
 module.exports = {
     add,
     get,
