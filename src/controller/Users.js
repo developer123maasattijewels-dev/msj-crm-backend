@@ -629,7 +629,29 @@ const getActivePresence = async (req, res) => {
         return res.status(500).json({ success: false, message: 'Could not fetch active users.' });
     }
 };
+const getChatRecipients = async (req, res) => {
+    try {
+        const currentUserId = req.user._id;
 
+        const users = await User.find({
+            _id: { $ne: currentUserId }
+        })
+        .select('_id name designation department role image')
+        .sort({ name: 1 })
+        .lean();
+
+        return res.status(200).json({
+            success: true,
+            User: users
+        });
+
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: error.message
+        });
+    }
+};
 module.exports = {
     add,
     get,
@@ -642,5 +664,6 @@ module.exports = {
     sanitizeUser,
     updatePresence,
     markOffline,
-    getActivePresence
+    getActivePresence ,
+    getChatRecipients
 };

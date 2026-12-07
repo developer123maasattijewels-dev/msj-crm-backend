@@ -13,7 +13,8 @@ const {
     loginAdmin,
     updatePresence,
     markOffline,
-    getActivePresence
+    getActivePresence,
+    getChatRecipients
 } = require('../controller/Users');
 const {
     getEmailProfile,
@@ -37,7 +38,12 @@ router.post('/email-profile/test', authenticateUser, requireModuleAccess('settin
 router.post('/presence/heartbeat', authenticateUser, updatePresence);
 router.post('/presence/offline', authenticateUser, markOffline);
 router.get('/presence/active', requireAdmin, getActivePresence);
-
+router.get(
+    '/chat-recipients',
+    authenticateUser,
+    requireModuleAccess('chats', 'create'),
+    getChatRecipients
+);
 router.get('/', authenticateUser, requireModuleAccess('users', 'view'), get);
 router.get('/users', authenticateUser, requireModuleAccess('users', 'view'), get);
 router.get('/profile/:id', authenticateUser, requireModuleAccess('users', 'view'), getByid);
