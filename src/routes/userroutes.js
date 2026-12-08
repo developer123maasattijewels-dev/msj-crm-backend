@@ -14,7 +14,8 @@ const {
     updatePresence,
     markOffline,
     getActivePresence,
-    getChatRecipients
+    getChatRecipients,
+    getTeamMembers
 } = require('../controller/Users');
 const {
     getEmailProfile,
@@ -44,6 +45,7 @@ router.get(
     requireModuleAccess('chats', 'create'),
     getChatRecipients
 );
+router.get('/team-members', authenticateUser, getTeamMembers);
 router.get('/', authenticateUser, requireModuleAccess('users', 'view'), get);
 router.get('/users', authenticateUser, requireModuleAccess('users', 'view'), get);
 router.get('/profile/:id', authenticateUser, requireModuleAccess('users', 'view'), getByid);

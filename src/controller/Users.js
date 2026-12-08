@@ -666,6 +666,32 @@ const getChatRecipients = async (req, res) => {
     }
 };
 
+const getTeamMembers = async (req, res) => {
+    try {
+        const department = String(req.query?.department || '').trim();
+        const filter = department
+            ? { department: new RegExp(`^${department.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+            : {};
+
+        const users = await Users.find(filter)
+            .select('_id name email department designation role image')
+            .sort({ name: 1 })
+            .lean();
+
+        return res.status(200).json({
+            success: true,
+            User: users
+        });
+    } catch (error) {
+        console.error('Get team members error:', error);
+        return res.status(500).json({
+            success: false,
+            message: 'Unable to fetch team members.',
+            error: error.message
+        });
+    }
+};
+
 module.exports = {
     add,
     get,
@@ -679,5 +705,6 @@ module.exports = {
     updatePresence,
     markOffline,
     getActivePresence ,
-    getChatRecipients
+    getChatRecipients,
+    getTeamMembers
 };
