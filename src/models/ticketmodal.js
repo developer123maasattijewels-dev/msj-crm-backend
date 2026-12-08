@@ -36,6 +36,8 @@ const ticketSchema = new mongoose.Schema(
         'maintenance',
         'demand',
         'po',
+        'Inward',
+        'outward',
       ],
       required: true,
       default: 'help',

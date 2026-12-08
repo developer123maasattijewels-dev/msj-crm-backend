@@ -59,6 +59,8 @@ const createTicket = async (req, res) => {
       'maintenance',
       'demand',
       'po',
+      'Inward',
+      'outward',
     ];
 
     const safeType = allowedTypes.includes(type) ? type : 'help';
@@ -78,6 +80,14 @@ const createTicket = async (req, res) => {
         computedSubject = `Demand Requisition: ${details.demandName || 'Material Supply'}`;
       } else if (safeType === 'po') {
         computedSubject = `PO Request: ${details.poItemName || 'Vendor Order'}${details.vendorName ? ` - ${details.vendorName}` : ''}`;
+      } else if (safeType === 'Inward') {
+        computedSubject = details.inwardDetails
+          ? `Inward: ${String(details.inwardDetails).trim().slice(0, 60)}`
+          : 'Inward Ticket';
+      } else if (safeType === 'outward') {
+        computedSubject = details.outwardDetails
+          ? `Outward: ${String(details.outwardDetails).trim().slice(0, 60)}`
+          : 'Outward Ticket';
       } else {
         computedSubject = 'Support Ticket';
       }
@@ -651,6 +661,8 @@ const importTicketsFromExcel = async (req, res) => {
       'maintenance',
       'demand',
       'po',
+      'Inward',
+      'outward',
     ];
     const allowedPriorities = ['Low', 'Medium', 'High', 'Urgent'];
     const allowedStatuses = ['Open', 'In Progress', 'Resolved', 'Closed', 'Approved'];
