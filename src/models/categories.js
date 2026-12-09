@@ -7,26 +7,7 @@ const categorySchema = new mongoose.Schema(
             type: String,
             required: true,
             trim: true,
-            enum: [
-                'Administration',
-                'CRM & Sales',
-                'Marketing',
-                'Designing',
-                'CAD',
-                'CAM',
-                'Production',
-                'Inventory & Stores',
-                'Purchase & Vendors',
-                'Products & Costing',
-                'Quality Control',
-                'Dispatch & Logistics',
-                'HR & Employees',
-                'Finance & Accounts',
-                'MIS',
-                'PC',
-                'IT & Development',
-                'Maintenance & Assets'
-            ]
+           
         },
 
         subCategories: {
