@@ -7,7 +7,8 @@ const router = express.Router();
 router.use(authenticateUser);
 
 router.post('/add', requireModuleAccess('categories', 'create'), addCategories);
-router.get('/get', requireModuleAccess('categories', 'view'), getCategories);
+// Any authenticated user needs department categories for ticket, HR and user dropdowns
+router.get('/get', getCategories);
 router.put('/update/:id', requireModuleAccess('categories', 'edit'), updateCategories);
 router.delete('/delete/:id', requireModuleAccess('categories', 'delete'), deleteCategories);
 
