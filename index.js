@@ -27,6 +27,7 @@ const employeeRoutes = require('./src/routes/employeeRoutes')
 const userActivityRoutes = require('./src/routes/userActivityRoutes')
 
 const partyRoutes = require('./src/routes/partyRoutes')
+const paymentAccountRoutes = require('./src/routes/paymentAccountRoutes')
 
 const app = express()
 app.use(express.json({ limit: '50mb' }))
@@ -87,6 +88,7 @@ app.use('/employees', employeeRoutes)
 app.use('/activity', userActivityRoutes)
 
 app.use('/parties', partyRoutes)
+app.use('/payment-accounts', paymentAccountRoutes)
 
 const server = http.createServer(app)
 try {
