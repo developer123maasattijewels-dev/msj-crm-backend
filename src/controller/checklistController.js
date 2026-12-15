@@ -1,5 +1,6 @@
 const mongoose = require("mongoose");
 const Checklists = require("../models/cheacklist");
+const ChecklistOccurrence = require("../models/checklistOccurrence");
 const Tasks = require("../models/taskmodel");
 const Users = require("../models/usermodel");
 const ChecklistResponseNotification = require("../models/checklistResponseNotification");
@@ -142,10 +143,83 @@ const addChecklist = async (req, res) => {
 const getChecklists = async (_req, res) => {
     try {
         const checklists = await populatePeople(Checklists.find({}).sort({ createdAt: -1 })).lean();
-        return res.status(200).json({ success: true, data: checklists });
+        const checklistIds = checklists.map(c => c._id);
+
+        const latestByChecklist = new Map();
+        const trackLatest = (row) => {
+            const cid = String(row.checklistId || "");
+            if (!cid) return;
+            const existing = latestByChecklist.get(cid);
+            const rowDate = new Date(row.dueAt || row.dueDate || row.createdAt || 0).getTime();
+            const existingDate = existing
+                ? new Date(existing.dueAt || existing.dueDate || existing.createdAt || 0).getTime()
+                : -Infinity;
+            if (!existing || rowDate > existingDate) {
+                latestByChecklist.set(cid, row);
+            }
+        };
+
+        if (checklistIds.length > 0) {
+            const [occurrences, legacyTasks] = await Promise.all([
+                ChecklistOccurrence.find({ checklistId: { $in: checklistIds } })
+                    .select("checklistId status dueAt dueDate createdAt")
+                    .lean(),
+                Tasks.find({ checklistId: { $in: checklistIds } })
+                    .select("checklistId status dueAt dueDate createdAt")
+                    .lean()
+            ]);
+            legacyTasks.forEach(trackLatest);
+            occurrences.forEach(trackLatest);
+        }
+
+        const enriched = checklists.map(item => {
+            const latest = latestByChecklist.get(String(item._id));
+            return {
+                ...item,
+                latestTaskStatus: latest?.status || item.status || "",
+                latestTaskDueAt: latest?.dueAt || latest?.dueDate || null
+            };
+        });
+
+        return res.status(200).json({ success: true, data: enriched });
     } catch (error) {
         console.error("Error fetching checklists:", error);
         return res.status(500).json({ success: false, message: error.message || "Unable to fetch checklists." });
+    }
+};
+
+const getChecklistOccurrences = async (req, res) => {
+    try {
+        const { checklistId } = req.query;
+        const filter = {};
+        if (checklistId) {
+            if (!mongoose.isValidObjectId(checklistId)) {
+                return res.status(400).json({ success: false, message: "Invalid checklist ID." });
+            }
+            filter.checklistId = checklistId;
+        }
+
+        const [occurrences, legacyTasks] = await Promise.all([
+            ChecklistOccurrence.find(filter)
+                .populate("assignedTo", "name email department designation role")
+                .sort({ dueAt: -1, dueDate: -1, createdAt: -1 })
+                .lean(),
+            Tasks.find({ ...filter, checklistId: filter.checklistId || { $ne: null } })
+                .populate("assignedTo", "name email department designation role")
+                .sort({ dueAt: -1, dueDate: -1, createdAt: -1 })
+                .lean()
+        ]);
+
+        const seenKeys = new Set(occurrences.map(o => o.checklistOccurrenceKey).filter(Boolean));
+        const combined = [
+            ...occurrences,
+            ...legacyTasks.filter(t => !t.checklistOccurrenceKey || !seenKeys.has(t.checklistOccurrenceKey))
+        ];
+
+        return res.status(200).json({ success: true, data: combined });
+    } catch (error) {
+        console.error("Error fetching checklist occurrences:", error);
+        return res.status(500).json({ success: false, message: error.message || "Unable to fetch checklist occurrences." });
     }
 };
 
@@ -252,7 +326,8 @@ const submitChecklistResponse = async (req, res) => {
         await checklist.save();
 
         if (normalizedStatus) {
-            const latestTask = await Tasks.findOne({ checklistId: checklist._id }).sort({ dueAt: -1, dueDate: -1, createdAt: -1 });
+            const latestOccurrence = await ChecklistOccurrence.findOne({ checklistId: checklist._id }).sort({ dueAt: -1, dueDate: -1, createdAt: -1 });
+            const latestTask = latestOccurrence || await Tasks.findOne({ checklistId: checklist._id }).sort({ dueAt: -1, dueDate: -1, createdAt: -1 });
             if (latestTask) {
                 latestTask.status = normalizedStatus;
                 if (normalizedStatus === "Completed") {
@@ -1061,6 +1136,7 @@ const deleteChecklist = async (req, res) => {
         if (!checklist) {
             return res.status(404).json({ success: false, message: "Checklist not found." });
         }
+        await ChecklistOccurrence.deleteMany({ checklistId: req.params.id });
         return res.status(200).json({ success: true, message: "Checklist deleted." });
     } catch (error) {
         console.error("Error deleting checklist:", error);
@@ -1071,6 +1147,7 @@ const deleteChecklist = async (req, res) => {
 module.exports = {
     addChecklist,
     getChecklists,
+    getChecklistOccurrences,
     getChecklistById,
     submitChecklistResponse,
     importChecklistsExcel,

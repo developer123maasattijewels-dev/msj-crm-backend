@@ -1,6 +1,7 @@
 const cron = require("node-cron");
 
 const Tasks = require("../models/taskmodel");
+const ChecklistOccurrence = require("../models/checklistOccurrence");
 const Notification = require("../models/notificationModel");
 const Users = require("../models/usermodel");
 const { notifyTaskEvent } = require("../comman/notificationService");
@@ -51,14 +52,19 @@ const checkTaskReminders = async () => {
     try {
         const now = new Date();
         const latestReminderDueAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
-        const activeTasks = await Tasks.find({
+        const reminderFilter = {
             assignedTo: { $ne: null },
             status: { $nin: ["Completed", "completed", "Cancelled", "cancelled"] },
             $or: [
                 { dueAt: { $lte: latestReminderDueAt } },
                 { dueAt: null, dueDate: { $lte: latestReminderDueAt } }
             ]
-        });
+        };
+        const [activeStandardTasks, activeChecklistOccurrences] = await Promise.all([
+            Tasks.find(reminderFilter),
+            ChecklistOccurrence.find(reminderFilter)
+        ]);
+        const activeTasks = [...activeStandardTasks, ...activeChecklistOccurrences];
         let pcTeamRecipients = null;
 
         for (const task of activeTasks) {

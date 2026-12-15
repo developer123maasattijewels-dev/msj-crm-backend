@@ -234,9 +234,12 @@ const getTask = async (req, res) => {
             query.priority = new RegExp(`^${priority.trim()}$`, "i");
         }
 
-        // Task Type filter
+        // Task Type filter (exclude Checklist occurrences from Tasks by default)
         if (taskType && taskType !== "all") {
             query.taskType = new RegExp(`^${taskType.trim()}$`, "i");
+        } else {
+            query.checklistId = null;
+            query.taskType = { $ne: "Checklist" };
         }
 
         // AssignedTo filter

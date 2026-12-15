@@ -1,6 +1,6 @@
 const cron = require("node-cron");
 const Checklists = require("../models/cheacklist");
-const Tasks = require("../models/taskmodel");
+const ChecklistOccurrence = require("../models/checklistOccurrence");
 const { notifyChecklistEvent } = require("../comman/notificationService");
 
 const timezone = "Asia/Kolkata";
@@ -92,10 +92,9 @@ const generateOccurrence = async (checklist, dateKey) => {
     const reminderDays = Number(checklist.setReminderBeforeDays) || 0;
 
     try {
-        const createdTask = await Tasks.create({
+        const createdTask = await ChecklistOccurrence.create({
             title: checklist.taskName,
             description: checklist.message,
-            taskType: "Checklist",
             instructions: checklist.message,
             assignedBy: checklist.assignedBy || "Checklist scheduler",
             assignedTo: checklist.assignedTo,
@@ -110,7 +109,6 @@ const generateOccurrence = async (checklist, dateKey) => {
                 : null,
             priority: checklist.priority,
             status: "Pending",
-            recurrence: { enabled: false, frequency: "" },
             checklistId: checklist._id,
             checklistOccurrenceKey: occurrenceKey
         });

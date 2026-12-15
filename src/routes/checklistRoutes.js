@@ -2,6 +2,7 @@ const express = require("express");
 const {
     addChecklist,
     getChecklists,
+    getChecklistOccurrences,
     getChecklistById,
     submitChecklistResponse,
     importChecklistsExcel,
@@ -41,6 +42,7 @@ router.post("/", requireModuleAccess("checklists", "create"), addChecklist);
 router.post("/import-excel", requireModuleAccess("checklists", "create"), handleExcelUpload, importChecklistsExcel);
 router.post("/:id/responses", requireModuleAccess("checklists", "edit"), submitChecklistResponse);
 router.get("/", requireModuleAccess("checklists", "view"), getChecklists);
+router.get("/occurrences", requireModuleAccess("checklists", "view"), getChecklistOccurrences);
 router.get("/:id", requireModuleAccess("checklists", "view"), getChecklistById);
 router.put("/:id", requireModuleAccess("checklists", "edit"), updateChecklist);
 router.delete("/:id", requireModuleAccess("checklists", "delete"), deleteChecklist);
