@@ -77,10 +77,16 @@ const isInventoryDepartment = (dept = '') => {
     return invTokens.some(t => d.includes(t));
 };
 
+const isCrmDepartment = (dept = '') => {
+    const d = normalizeStr(dept);
+    const crmTokens = ['crm', 'sales', 'telecaller', 'telecalling', 'client relation', 'customer relation'];
+    return crmTokens.some(t => d === t || d.split(/\s+/).includes(t) || d.includes('crm'));
+};
+
 const isInventoryUser = (user, accessRecords = []) => {
     const dept = normalizeStr(user?.department);
     if (isInventoryDepartment(dept)) return true;
-    if (isJobCardDepartment(dept)) return false;
+    if (isJobCardDepartment(dept) || isCrmDepartment(dept)) return false;
     return accessRecords.some(
         r => ['order-inventory', 'inventory'].includes(r.resourceKey) &&
             r.permissions?.some(p => ['edit', 'approve'].includes(p))
@@ -90,7 +96,7 @@ const isInventoryUser = (user, accessRecords = []) => {
 const isJobCardUser = (user, accessRecords = []) => {
     const dept = normalizeStr(user?.department);
     if (isJobCardDepartment(dept)) return true;
-    if (isInventoryDepartment(dept)) return false;
+    if (isInventoryDepartment(dept) || isCrmDepartment(dept)) return false;
     return accessRecords.some(
         r => r.resourceKey === 'orders' && r.permissions?.includes('approve')
     );
@@ -99,9 +105,6 @@ const isJobCardUser = (user, accessRecords = []) => {
 const canUserViewOrder = (order, user, accessRecords = []) => {
     if (!order || !user) return false;
     if (normalizeStr(user.role) === 'admin') return true;
-
-    const stage = resolveWorkflowStage(order);
-    if (stage === 'completed') return true;
 
     if (order.createdBy && String(order.createdBy) === String(user._id)) {
         return true;
@@ -116,6 +119,11 @@ const canUserViewOrder = (order, user, accessRecords = []) => {
     const jcCat = normalizeStr(order.jobCardCategory);
     const isInv = isInventoryUser(user, accessRecords);
     const isJC = isJobCardUser(user, accessRecords);
+
+    if (!isInv && !isJC) return false;
+
+    const stage = resolveWorkflowStage(order);
+    if (stage === 'completed') return true;
 
     if (stage === 'pending_inventory') {
         if (!isInv) return false;
@@ -836,8 +844,6 @@ const buildOrderVisibilityQuery = (user, accessRecords = []) => {
     }
 
     const orConditions = [
-        { workflowStage: 'completed' },
-        { jobCardNo: { $exists: true, $nin: ['', null] } },
         { createdBy: user._id }
     ];
 
@@ -851,6 +857,13 @@ const buildOrderVisibilityQuery = (user, accessRecords = []) => {
     const userDesig = normalizeStr(user.designation);
     const isInv = isInventoryUser(user, accessRecords);
     const isJC = isJobCardUser(user, accessRecords);
+
+    if (isInv || isJC) {
+        orConditions.push(
+            { workflowStage: 'completed' },
+            { jobCardNo: { $exists: true, $nin: ['', null] } }
+        );
+    }
 
     if (isInv) {
         orConditions.push(buildCategoryMatch('inventoryCategory', userDesig));
@@ -1521,7 +1534,24 @@ const deleteOrder = async (req, res) => {
 
 const getDeletedOrders = async (req, res) => {
     try {
-        const deletedOrders = await Order.find(DELETED_FILTER)
+        const user = req.authUser;
+        if (!user || !user._id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required'
+            });
+        }
+        const isAdmin = normalizeStr(user.role) === 'admin';
+        let accessRecords = [];
+        if (!isAdmin) {
+            accessRecords = await Access.find({ userId: user._id })
+                .select('resourceKey permissions')
+                .lean();
+        }
+        const visibilityQuery = buildOrderVisibilityQuery(user, accessRecords);
+        const deletedQuery = mergeQuery(DELETED_FILTER, visibilityQuery);
+
+        const deletedOrders = await Order.find(deletedQuery)
             .select('-images -customFieldDefinitions')
             .sort({ deletedAt: -1, createdAt: -1 })
             .lean();
@@ -2063,6 +2093,22 @@ const importOrdersExcel = async (req, res) => {
 // ── EXPORT ORDERS TO EXCEL (.xlsx) WITH EMBEDDED IMAGES ────────────────────
 const exportOrdersExcel = async (req, res) => {
     try {
+        const user = req.authUser;
+        if (!user || !user._id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required'
+            });
+        }
+        const isAdmin = normalizeStr(user.role) === 'admin';
+        let accessRecords = [];
+        if (!isAdmin) {
+            accessRecords = await Access.find({ userId: user._id })
+                .select('resourceKey permissions')
+                .lean();
+        }
+        const visibilityQuery = buildOrderVisibilityQuery(user, accessRecords);
+
         const { ids } = req.body || req.query || {};
         let query = {};
         if (ids) {
@@ -2072,7 +2118,7 @@ const exportOrdersExcel = async (req, res) => {
             }
         }
 
-        query = mergeQuery(query, ACTIVE_FILTER);
+        query = mergeQuery(mergeQuery(query, ACTIVE_FILTER), visibilityQuery);
 
         const orders = await Order.find(query).sort({ createdAt: -1 });
 
