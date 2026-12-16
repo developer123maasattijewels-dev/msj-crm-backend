@@ -1046,7 +1046,7 @@ const getOrders = async (req, res) => {
 
         const [orders, total, summaryAgg] = await Promise.all([
             Order.find(finalQuery)
-                .select('-images -customFieldDefinitions')
+                .select('-customFieldDefinitions')
                 .sort(sortSpec)
                 .skip(skip)
                 .limit(limit)
