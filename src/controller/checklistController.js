@@ -1,10 +1,14 @@
 const mongoose = require("mongoose");
+const fs = require("fs");
+const path = require("path");
+const { randomUUID } = require("crypto");
 const Checklists = require("../models/cheacklist");
 const ChecklistOccurrence = require("../models/checklistOccurrence");
 const Tasks = require("../models/taskmodel");
 const Users = require("../models/usermodel");
 const ChecklistResponseNotification = require("../models/checklistResponseNotification");
 const { notifyChecklistEvent } = require("../comman/notificationService");
+const { uploadBufferToCloudinary } = require("../utils/cloudinaryUpload");
 const XLSX = require("xlsx");
 
 const checklistFields = [
@@ -244,9 +248,22 @@ const submitChecklistResponse = async (req, res) => {
         if (!mongoose.isValidObjectId(req.params.id)) {
             return res.status(400).json({ success: false, message: "Invalid checklist ID." });
         }
+        const parseIdList = (raw) => {
+            if (Array.isArray(raw)) return raw;
+            if (typeof raw === "string" && raw.trim()) {
+                try {
+                    const parsed = JSON.parse(raw);
+                    return Array.isArray(parsed) ? parsed : [raw.trim()];
+                } catch {
+                    return [raw.trim()];
+                }
+            }
+            return [];
+        };
+
         const response = typeof req.body.response === "string" ? req.body.response.trim() : "";
         const details = typeof req.body.details === "string" ? req.body.details.trim() : "";
-        const attachmentNote = typeof req.body.attachmentNote === "string" ? req.body.attachmentNote.trim() : "";
+        let attachmentNote = typeof req.body.attachmentNote === "string" ? req.body.attachmentNote.trim() : "";
         const rawStatus = typeof req.body.status === "string" ? req.body.status.trim() : "";
         const allowedStatuses = ["Pending", "Not started", "In Progress", "Completed", "Overdue", "Cancelled"];
         const normalizedStatus = rawStatus === "Not started" ? "Pending" : rawStatus;
@@ -262,8 +279,8 @@ const submitChecklistResponse = async (req, res) => {
         if (rawStatus && !allowedStatuses.includes(rawStatus)) {
             return res.status(400).json({ success: false, message: "Invalid checklist status." });
         }
-        const pcRecipientsInput = Array.isArray(req.body.pcRecipients) ? req.body.pcRecipients : [];
-        const notifyRecipientsInput = Array.isArray(req.body.notifyRecipients) ? req.body.notifyRecipients : [];
+        const pcRecipientsInput = parseIdList(req.body.pcRecipients);
+        const notifyRecipientsInput = parseIdList(req.body.notifyRecipients);
         if (pcRecipientsInput.some(id => !mongoose.isValidObjectId(id)) ||
             notifyRecipientsInput.some(id => !mongoose.isValidObjectId(id))) {
             return res.status(400).json({ success: false, message: "Recipients must be a list of valid team member IDs." });
@@ -276,8 +293,30 @@ const submitChecklistResponse = async (req, res) => {
         if (checklist.makeNoteMandatoryWhenWorkDone && !details) {
             return res.status(400).json({ success: false, message: "Completion note / additional details is mandatory for this checklist." });
         }
-        if (checklist.makeAttachmentMandatoryWhenWorkDone && !attachmentNote) {
-            return res.status(400).json({ success: false, message: "Attachment / proof reference is mandatory for this checklist." });
+        if (checklist.makeAttachmentMandatoryWhenWorkDone && !req.file && !attachmentNote) {
+            return res.status(400).json({ success: false, message: "Attachment / proof file or image is mandatory for this checklist." });
+        }
+
+        // Upload proof file/image to Cloudinary (falls back to public/Uploads only if Cloudinary fails)
+        if (req.file) {
+            const cloudUpload = await uploadBufferToCloudinary(
+                req.file.buffer,
+                req.file.mimetype,
+                req.file.originalname,
+                "msj-crm/checklists"
+            );
+            if (cloudUpload?.url) {
+                attachmentNote = cloudUpload.url;
+            } else {
+                const uploadsDir = path.resolve(__dirname, "../../public/Uploads");
+                await fs.promises.mkdir(uploadsDir, { recursive: true });
+                const ext = path.extname(req.file.originalname || "").toLowerCase() || ".bin";
+                const safeFilename = `checklist-${randomUUID()}${ext}`;
+                await fs.promises.writeFile(path.join(uploadsDir, safeFilename), req.file.buffer);
+                const forwardedProto = req.get("x-forwarded-proto")?.split(",")[0]?.trim();
+                const protocol = forwardedProto || req.protocol || "http";
+                attachmentNote = `${protocol}://${req.get("host")}/uploads/${encodeURIComponent(safeFilename)}`;
+            }
         }
         const assignedByName = String(checklist.assignedBy || "").split("·")[0].trim();
         const assignedByPattern = assignedByName

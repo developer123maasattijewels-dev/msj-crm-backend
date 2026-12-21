@@ -315,10 +315,70 @@ const stripBase64ImagesDeep = (value) => {
     return value;
 };
 
+/**
+ * Uploads an in-memory file buffer (image or document) to Cloudinary via `/auto/upload`.
+ * Returns `{ url, resourceType }` on success, or `null` if Cloudinary is unconfigured or fails.
+ */
+const uploadBufferToCloudinary = async (
+    buffer,
+    mimetype = 'application/octet-stream',
+    originalName = 'file',
+    folder = 'msj-crm/checklists',
+    attempt = 0
+) => {
+    if (!buffer || !Buffer.isBuffer(buffer)) return null;
+    const cfg = getCloudinaryConfig();
+    if (!cfg) return null;
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS);
+
+    try {
+        const timestamp = Math.floor(Date.now() / 1000);
+        const signatureBase = `folder=${folder}&timestamp=${timestamp}${cfg.apiSecret}`;
+        const signature = crypto.createHash('sha1').update(signatureBase).digest('hex');
+
+        const formData = new FormData();
+        const blob = new Blob([buffer], { type: mimetype || 'application/octet-stream' });
+        formData.append('file', blob, originalName || 'attachment');
+        formData.append('api_key', cfg.apiKey);
+        formData.append('timestamp', String(timestamp));
+        formData.append('folder', folder);
+        formData.append('signature', signature);
+
+        const res = await fetch(
+            `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/auto/upload`,
+            { method: 'POST', body: formData, signal: controller.signal }
+        );
+
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.secure_url) {
+            return {
+                url: json.secure_url,
+                resourceType: json.resource_type || 'auto'
+            };
+        }
+        if (attempt < 1 && res.status >= 500) {
+            return uploadBufferToCloudinary(buffer, mimetype, originalName, folder, attempt + 1);
+        }
+        console.warn('[Cloudinary] File upload warning:', json?.error?.message || res.statusText);
+        return null;
+    } catch (err) {
+        if (attempt < 1) {
+            return uploadBufferToCloudinary(buffer, mimetype, originalName, folder, attempt + 1);
+        }
+        console.warn('[Cloudinary] File upload failed:', err.message);
+        return null;
+    } finally {
+        clearTimeout(timeoutId);
+    }
+};
+
 module.exports = {
     getCloudinaryConfig,
     isBase64Image,
     uploadBase64ToCloudinary,
+    uploadBufferToCloudinary,
     uploadOrderImagesToCloudinary,
     uploadTicketImagesToCloudinary,
     dedupeCustomFieldImages,

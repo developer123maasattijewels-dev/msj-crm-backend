@@ -38,9 +38,38 @@ const handleExcelUpload = (req, res, next) => {
     });
 };
 
+const responseAttachmentUpload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+    fileFilter: (_req, file, cb) => {
+        const isImage = /^image\/(jpeg|jpg|png|webp|gif)$/i.test(file.mimetype || "");
+        const isAllowedExt = /\.(jpe?g|png|webp|gif|pdf|docx?|xlsx?|csv|txt)$/i.test(file.originalname || "");
+        if (!isImage && !isAllowedExt) {
+            return cb(new Error("Only images (JPG, PNG, WebP, GIF) or PDF/Office/TXT files are allowed."));
+        }
+        cb(null, true);
+    }
+});
+
+const handleResponseAttachmentUpload = (req, res, next) => {
+    const contentType = String(req.headers["content-type"] || "");
+    if (!contentType.toLowerCase().includes("multipart/form-data")) {
+        return next();
+    }
+    responseAttachmentUpload.single("attachment")(req, res, err => {
+        if (err) {
+            const message = err.code === "LIMIT_FILE_SIZE"
+                ? "Attachment must be 10 MB or smaller."
+                : (err.message || "Invalid attachment upload.");
+            return res.status(400).json({ success: false, message });
+        }
+        next();
+    });
+};
+
 router.post("/", requireModuleAccess("checklists", "create"), addChecklist);
 router.post("/import-excel", requireModuleAccess("checklists", "create"), handleExcelUpload, importChecklistsExcel);
-router.post("/:id/responses", requireModuleAccess("checklists", "edit"), submitChecklistResponse);
+router.post("/:id/responses", requireModuleAccess("checklists", "edit"), handleResponseAttachmentUpload, submitChecklistResponse);
 router.get("/", requireModuleAccess("checklists", "view"), getChecklists);
 router.get("/occurrences", requireModuleAccess("checklists", "view"), getChecklistOccurrences);
 router.get("/:id", requireModuleAccess("checklists", "view"), getChecklistById);
