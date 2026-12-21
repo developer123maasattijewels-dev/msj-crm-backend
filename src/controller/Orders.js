@@ -13,7 +13,12 @@ const {
     notifyInventoryVerified,
     notifyJobCardCreated
 } = require('../comman/notificationService');
-const { uploadOrderImagesToCloudinary } = require('../utils/cloudinaryUpload');
+const {
+    uploadOrderImagesToCloudinary,
+    dedupeCustomFieldImages,
+    stripBase64ImagesDeep,
+    isBase64Image
+} = require('../utils/cloudinaryUpload');
 
 const normalizeStr = (val = '') => String(val || '').trim().toLowerCase();
 
@@ -692,7 +697,10 @@ const createOrder = async (req, res) => {
         // Upload any base64 images to Cloudinary so MongoDB only stores lightweight HTTPS URLs
         const cloudResult = await uploadOrderImagesToCloudinary(orderImages, cleanCustomFields, 'msj-crm/orders');
         orderImages = Array.isArray(cloudResult.images) ? cloudResult.images : orderImages;
-        const uploadedCustomFields = cloudResult.customFields || cleanCustomFields;
+        const uploadedCustomFields = dedupeCustomFieldImages(
+            orderImages,
+            cloudResult.customFields || cleanCustomFields
+        );
         Object.keys(cleanCustomFields).forEach((k) => delete cleanCustomFields[k]);
         Object.assign(cleanCustomFields, uploadedCustomFields);
 
@@ -1040,21 +1048,11 @@ const getOrders = async (req, res) => {
             sortSpec = { amount: 1, createdAt: -1, _id: -1 };
         }
 
-        // 5. Fetch paginated orders (with customFields, without heavy images/definitions), exact total, and summary counts in parallel
+        // 5. Fetch paginated orders (with customFields stripped of any legacy base64), exact total, and summary counts in parallel
         const skipSummary = String(req.query.skipSummary || '') === '1';
         const stripBase64FromCustomFields = (cf) => {
             if (!cf || typeof cf !== 'object') return cf;
-            const out = {};
-            for (const [k, v] of Object.entries(cf)) {
-                if (typeof v === 'string' && v.startsWith('data:image/')) continue;
-                if (Array.isArray(v)) {
-                    const filtered = v.filter(item => !(typeof item === 'string' && item.startsWith('data:image/')));
-                    if (filtered.length > 0) out[k] = filtered;
-                    continue;
-                }
-                out[k] = v;
-            }
-            return out;
+            return stripBase64ImagesDeep(cf) || {};
         };
 
         const [orders, total, summaryAgg] = await Promise.all([
@@ -1330,7 +1328,10 @@ const updateOrder = async (req, res) => {
                 updateData.images = cloudResult.images;
             }
             if (updateData.customFields !== undefined) {
-                updateData.customFields = cloudResult.customFields;
+                updateData.customFields = dedupeCustomFieldImages(
+                    updateData.images !== undefined ? updateData.images : existingOrder.images,
+                    cloudResult.customFields
+                );
             }
         }
 
@@ -1766,6 +1767,7 @@ const importOrdersExcel = async (req, res) => {
         const isXlsx = /\.(xlsx)$/i.test(req.file.originalname || '');
         const rows = [];
         const rowImagesMap = new Map();
+        const excelImageCache = new Map();
 
         // 1. If XLSX, use ExcelJS to parse worksheet and extract embedded drawing images
         if (isXlsx) {
@@ -1786,15 +1788,6 @@ const importOrdersExcel = async (req, res) => {
                                 const ext = (media.extension || 'png').toLowerCase();
                                 const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : (ext === 'webp' ? 'image/webp' : 'image/png');
                                 const dataUri = `data:${mime};base64,${Buffer.from(media.buffer).toString('base64')}`;
-
-                                // Save copy to public/Uploads/ if folder exists
-                                try {
-                                    const uploadsDir = path.join(__dirname, '..', '..', 'public', 'Uploads');
-                                    if (fs.existsSync(uploadsDir)) {
-                                        const fname = `order-excel-${Date.now()}-${idx}.${ext}`;
-                                        fs.writeFileSync(path.join(uploadsDir, fname), media.buffer);
-                                    }
-                                } catch { }
 
                                 const tl = img.range?.tl;
                                 const nativeRow = tl?.nativeRow !== undefined ? tl.nativeRow : tl?.row;
@@ -2003,9 +1996,20 @@ const importOrdersExcel = async (req, res) => {
             if (crmName) customFields['CRM Name'] = crmName;
             if (notes) customFields['Order Notes'] = notes;
 
-            if (orderImages.length > 0) {
-                customFields['image upload'] = orderImages[0];
-                customFields['Image'] = orderImages[0];
+            // Upload embedded images to Cloudinary once per unique image (never duplicate raw base64 in customFields)
+            const cloudImportResult = await uploadOrderImagesToCloudinary(
+                orderImages,
+                null,
+                'msj-crm/orders',
+                excelImageCache
+            );
+            const finalOrderImages = Array.isArray(cloudImportResult.images)
+                ? cloudImportResult.images
+                : orderImages;
+
+            if (finalOrderImages.length > 0 && !isBase64Image(finalOrderImages[0])) {
+                customFields['image upload'] = finalOrderImages[0];
+                customFields['Image'] = finalOrderImages[0];
             }
 
             seqCounter += 1;
@@ -2022,7 +2026,7 @@ const importOrdersExcel = async (req, res) => {
                 date: rawDate || new Date().toISOString().split('T')[0],
                 customFieldDefinitions: matchedForm ? matchedForm.fields : [],
                 customFields,
-                images: orderImages,
+                images: finalOrderImages,
                 status: status || 'Processing',
                 inventoryStatus: 'Pending Verification',
                 inventoryDetails: {

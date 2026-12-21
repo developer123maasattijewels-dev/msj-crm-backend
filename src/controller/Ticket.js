@@ -1,6 +1,10 @@
 const mongoose = require('mongoose');
 const Tickets = require('../models/ticketmodal');
 const { notifyTicketEvent } = require('../comman/notificationService');
+const {
+  uploadTicketImagesToCloudinary,
+  stripBase64ImagesDeep,
+} = require('../utils/cloudinaryUpload');
 
 const generateTicketNumberWithPrefix = async (prefix = 'TKT') => {
   let unique = false;
@@ -100,6 +104,11 @@ const createTicket = async (req, res) => {
         : await generateTicketNumber();
 
     const parsedDate = requiredDate ? new Date(requiredDate) : null;
+    const rawDetails = details && typeof details === 'object' ? { ...details } : {};
+    if (Array.isArray(rawDetails.images) && rawDetails.images.length > 0) {
+      const uploaded = await uploadTicketImagesToCloudinary(rawDetails.images, 'msj-crm/tickets');
+      rawDetails.images = uploaded.images;
+    }
 
     const ticket = await Tickets.create({
       ticketNumber: finalTicketNumber,
@@ -108,12 +117,12 @@ const createTicket = async (req, res) => {
       requester: requester.trim(),
       requesterEmail: typeof requesterEmail === 'string' ? requesterEmail.trim().toLowerCase() : '',
       department: department.trim(),
-      category: (category || details?.category || '').trim(),
+      category: (category || rawDetails?.category || '').trim(),
       priority: priority || 'Medium',
       status: status || 'Open',
       requiredDate: parsedDate,
       description: description.trim(),
-      details: details || {},
+      details: rawDetails,
       quotations: Array.isArray(quotations) ? quotations : [],
       approvalBy: approvalBy || '',
       assignee: assignee || 'Unassigned',
@@ -227,10 +236,15 @@ const getAllTickets = async (req, res) => {
       myTickets: 0,
     };
 
+    const safeTickets = tickets.map((t) => ({
+      ...t,
+      details: t.details && typeof t.details === 'object' ? stripBase64ImagesDeep(t.details) : t.details,
+    }));
+
     return res.status(200).json({
       success: true,
-      tickets,
-      data: tickets,
+      tickets: safeTickets,
+      data: safeTickets,
       counts,
       pagination: {
         total: totalCount,
@@ -446,6 +460,14 @@ const updateTicket = async (req, res) => {
       });
     }
 
+    if (updateData.details && Array.isArray(updateData.details.images) && updateData.details.images.length > 0) {
+      const uploaded = await uploadTicketImagesToCloudinary(updateData.details.images, 'msj-crm/tickets');
+      updateData.details = {
+        ...updateData.details,
+        images: uploaded.images,
+      };
+    }
+
     const updatedTicket = await Tickets.findOneAndUpdate(
       query,
       { $set: updateData },
@@ -592,6 +614,13 @@ const createDemandTicket = async (req, res) => {
       }
     }
 
+    const rawImages = Array.isArray(req.body.images)
+      ? req.body.images
+      : (Array.isArray(req.body.details?.images) ? req.body.details.images : []);
+    const uploadedTicketImages = rawImages.length > 0
+      ? (await uploadTicketImagesToCloudinary(rawImages, 'msj-crm/tickets')).images
+      : [];
+
     const ticket = await Tickets.create({
       ticketNumber,
       type: isPO ? 'po' : 'demand',
@@ -610,7 +639,7 @@ const createDemandTicket = async (req, res) => {
         requesterDepartment: department.trim(),
         targetDepartment,
         demandItems,
-        images: req.body.images || req.body.details?.images || [],
+        images: uploadedTicketImages,
         poNumber: req.body.poNumber || req.body.details?.poNumber || '',
         vendorName: req.body.vendorName || req.body.details?.vendorName || '',
         paymentTerms: req.body.paymentTerms || req.body.details?.paymentTerms || '',

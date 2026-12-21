@@ -15,20 +15,12 @@ const resolveAuthUser = async (req) => {
         let name = null;
 
         const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-        if (token) {
+        if (token && process.env.JWT_SECRET) {
             let decoded = null;
-            if (process.env.JWT_SECRET) {
-                try {
-                    decoded = jwt.verify(token, process.env.JWT_SECRET);
-                } catch (e1) {
-                    try {
-                        decoded = jwt.verify(token, 'msj_secret_fallback');
-                    } catch (e2) {
-                        decoded = jwt.decode(token);
-                    }
-                }
-            } else {
-                decoded = jwt.decode(token);
+            try {
+                decoded = jwt.verify(token, process.env.JWT_SECRET);
+            } catch {
+                decoded = null;
             }
 
             if (decoded) {
