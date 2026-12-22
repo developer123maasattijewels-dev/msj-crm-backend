@@ -42,12 +42,32 @@ const checklistSchema = new mongoose.Schema({
         status: { type: String, trim: true, default: "" },
         attachmentNote: { type: String, trim: true, default: "" },
         submittedBy: { type: String, trim: true, default: "" },
+        submittedById: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
         sentTo: [{
             userId: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
             name: { type: String, trim: true },
             department: { type: String, trim: true }
         }],
-        submittedAt: { type: Date, default: Date.now }
+        submittedAt: { type: Date, default: Date.now },
+        timeliness: { type: String, enum: ["On Time", "Delayed", ""], default: "" },
+        cutoffAt: { type: Date, default: null },
+        minutesAfterCutoff: { type: Number, default: 0 },
+        dueAt: { type: Date, default: null },
+        occurrenceId: { type: mongoose.Schema.Types.ObjectId, default: null },
+        occurrenceDateKey: { type: String, trim: true, default: "" },
+        followUpTrackedAt: { type: Date, default: null },
+        followUpStatus: { type: String, trim: true, default: "" }
+    }],
+    followUps: [{
+        note: { type: String, required: true, trim: true },
+        status: { type: String, trim: true, default: "In Progress" },
+        nextFollowUpDate: { type: Date, default: null },
+        followedUpBy: { type: String, trim: true, default: "" },
+        followedUpById: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+        timeliness: { type: String, enum: ["On Time", "Delayed", ""], default: "" },
+        minutesAfterCutoff: { type: Number, default: 0 },
+        responseId: { type: mongoose.Schema.Types.ObjectId, default: null },
+        followedUpAt: { type: Date, default: Date.now }
     }],
     lastProcessedDate: { type: Date, default: null },
 

@@ -138,6 +138,32 @@ const taskSchema = new mongoose.Schema(
             evidenceUrl: {
                 type: String,
                 default: ''
+            },
+            status: {
+                type: String,
+                default: ''
+            },
+            submittedBy: {
+                type: String,
+                default: ''
+            },
+            submittedById: {
+                type: mongoose.Schema.Types.ObjectId,
+                ref: 'User',
+                default: null
+            },
+            timeliness: {
+                type: String,
+                enum: ['On Time', 'Delayed', ''],
+                default: ''
+            },
+            minutesAfterCutoff: {
+                type: Number,
+                default: 0
+            },
+            followUpTrackedAt: {
+                type: Date,
+                default: null
             }
         },
 

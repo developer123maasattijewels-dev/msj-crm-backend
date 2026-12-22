@@ -5,6 +5,7 @@ const ChecklistOccurrence = require("../models/checklistOccurrence");
 const Notification = require("../models/notificationModel");
 const Users = require("../models/usermodel");
 const { notifyTaskEvent } = require("../comman/notificationService");
+const { isWithinWorkingHours } = require("../utils/checklistTiming");
 
 const createAndSend = async ({
     task,
@@ -51,6 +52,7 @@ const createAndSend = async ({
 const checkTaskReminders = async () => {
     try {
         const now = new Date();
+        const inWorkingHours = isWithinWorkingHours(now);
         const latestReminderDueAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
         const reminderFilter = {
             assignedTo: { $ne: null },
@@ -60,9 +62,12 @@ const checkTaskReminders = async () => {
                 { dueAt: null, dueDate: { $lte: latestReminderDueAt } }
             ]
         };
+        const standardTaskFilter = inWorkingHours
+            ? reminderFilter
+            : { ...reminderFilter, checklistId: null };
         const [activeStandardTasks, activeChecklistOccurrences] = await Promise.all([
-            Tasks.find(reminderFilter),
-            ChecklistOccurrence.find(reminderFilter)
+            Tasks.find(standardTaskFilter).lean(),
+            inWorkingHours ? ChecklistOccurrence.find(reminderFilter).lean() : Promise.resolve([])
         ]);
         const activeTasks = [...activeStandardTasks, ...activeChecklistOccurrences];
         let pcTeamRecipients = null;

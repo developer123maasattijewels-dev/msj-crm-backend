@@ -82,9 +82,23 @@ const checklistOccurrenceSchema = new mongoose.Schema(
         submission: {
             summary: { type: String, default: "" },
             notes: { type: String, default: "" },
-            evidenceUrl: { type: String, default: "" }
+            evidenceUrl: { type: String, default: "" },
+            status: { type: String, default: "" },
+            submittedBy: { type: String, default: "" },
+            submittedById: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
+            timeliness: { type: String, enum: ["On Time", "Delayed", ""], default: "" },
+            minutesAfterCutoff: { type: Number, default: 0 },
+            followUpTrackedAt: { type: Date, default: null }
         },
         submittedAt: {
+            type: Date,
+            default: null
+        },
+        dueNotificationPending: {
+            type: Boolean,
+            default: false
+        },
+        dueNotificationSentAt: {
             type: Date,
             default: null
         }
@@ -93,5 +107,6 @@ const checklistOccurrenceSchema = new mongoose.Schema(
 );
 
 checklistOccurrenceSchema.index({ checklistId: 1, dueAt: -1, dueDate: -1, createdAt: -1 });
+checklistOccurrenceSchema.index({ dueNotificationPending: 1, status: 1 });
 
 module.exports = mongoose.model("ChecklistOccurrence", checklistOccurrenceSchema);

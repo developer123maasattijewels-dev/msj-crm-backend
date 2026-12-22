@@ -9,6 +9,13 @@ const Users = require("../models/usermodel");
 const ChecklistResponseNotification = require("../models/checklistResponseNotification");
 const { notifyChecklistEvent } = require("../comman/notificationService");
 const { uploadBufferToCloudinary } = require("../utils/cloudinaryUpload");
+const {
+    evaluateSubmissionTimeliness,
+    enrichResponseForRead,
+    enrichFollowUpForRead,
+    formatIstDateTime,
+    getIstDateKey
+} = require("../utils/checklistTiming");
 const XLSX = require("xlsx");
 
 const checklistFields = [
@@ -151,7 +158,7 @@ const getChecklists = async (_req, res) => {
 
         const latestByChecklist = new Map();
         const trackLatest = (row) => {
-            const cid = String(row.checklistId || "");
+            const cid = String(row.checklistId || row._id || "");
             if (!cid) return;
             const existing = latestByChecklist.get(cid);
             const rowDate = new Date(row.dueAt || row.dueDate || row.createdAt || 0).getTime();
@@ -164,13 +171,28 @@ const getChecklists = async (_req, res) => {
         };
 
         if (checklistIds.length > 0) {
+            const latestAggPipeline = [
+                { $match: { checklistId: { $in: checklistIds } } },
+                {
+                    $addFields: {
+                        _sortDate: { $ifNull: ["$dueAt", { $ifNull: ["$dueDate", "$createdAt"] }] }
+                    }
+                },
+                { $sort: { _sortDate: -1 } },
+                {
+                    $group: {
+                        _id: "$checklistId",
+                        status: { $first: "$status" },
+                        dueAt: { $first: "$dueAt" },
+                        dueDate: { $first: "$dueDate" },
+                        createdAt: { $first: "$createdAt" },
+                        submittedAt: { $first: "$submittedAt" }
+                    }
+                }
+            ];
             const [occurrences, legacyTasks] = await Promise.all([
-                ChecklistOccurrence.find({ checklistId: { $in: checklistIds } })
-                    .select("checklistId status dueAt dueDate createdAt")
-                    .lean(),
-                Tasks.find({ checklistId: { $in: checklistIds } })
-                    .select("checklistId status dueAt dueDate createdAt")
-                    .lean()
+                ChecklistOccurrence.aggregate(latestAggPipeline),
+                Tasks.aggregate(latestAggPipeline)
             ]);
             legacyTasks.forEach(trackLatest);
             occurrences.forEach(trackLatest);
@@ -180,8 +202,11 @@ const getChecklists = async (_req, res) => {
             const latest = latestByChecklist.get(String(item._id));
             return {
                 ...item,
+                responses: Array.isArray(item.responses) ? item.responses.map(enrichResponseForRead) : [],
+                followUps: Array.isArray(item.followUps) ? item.followUps.map(enrichFollowUpForRead) : [],
                 latestTaskStatus: latest?.status || item.status || "",
-                latestTaskDueAt: latest?.dueAt || latest?.dueDate || null
+                latestTaskDueAt: latest?.dueAt || latest?.dueDate || null,
+                latestTaskSubmittedAt: latest?.submittedAt || null
             };
         });
 
@@ -236,7 +261,18 @@ const getChecklistById = async (req, res) => {
         if (!checklist) {
             return res.status(404).json({ success: false, message: "Checklist not found." });
         }
-        return res.status(200).json({ success: true, data: checklist });
+        return res.status(200).json({
+            success: true,
+            data: {
+                ...checklist,
+                responses: Array.isArray(checklist.responses)
+                    ? checklist.responses.map(enrichResponseForRead)
+                    : [],
+                followUps: Array.isArray(checklist.followUps)
+                    ? checklist.followUps.map(enrichFollowUpForRead)
+                    : []
+            }
+        });
     } catch (error) {
         console.error("Error fetching checklist:", error);
         return res.status(500).json({ success: false, message: error.message || "Unable to fetch checklist." });
@@ -324,7 +360,7 @@ const submitChecklistResponse = async (req, res) => {
             : null;
         const selectedPCIds = [...new Set(pcRecipientsInput.map(String))];
         const selectedNotifyIds = [...new Set(notifyRecipientsInput.map(String))];
-        const [selectedPCMembers, selectedNotifyMembers, assignedPeople, assigningPeople] = await Promise.all([
+        const [selectedPCMembers, selectedNotifyMembers, assignedPeople, assigningPeople, latestOccurrence] = await Promise.all([
             selectedPCIds.length
                 ? Users.find({ _id: { $in: selectedPCIds }, department: /^pc$/i }).select("_id name email department emailNotificationsEnabled")
                 : Promise.resolve([]),
@@ -336,27 +372,62 @@ const submitChecklistResponse = async (req, res) => {
             }).select("_id name email department emailNotificationsEnabled"),
             assignedByPattern
                 ? Users.find({ name: assignedByPattern }).select("_id name email department emailNotificationsEnabled")
-                : Promise.resolve([])
+                : Promise.resolve([]),
+            ChecklistOccurrence.findOne({ checklistId: checklist._id })
+                .sort({ dueAt: -1, dueDate: -1, createdAt: -1 })
+                .select("_id dueAt dueDate checklistOccurrenceKey status")
+                .lean()
         ]);
         if (selectedPCMembers.length !== selectedPCIds.length) {
             return res.status(400).json({ success: false, message: "One or more selected recipients are not PC team members." });
         }
+        const legacyTask = latestOccurrence
+            ? null
+            : await Tasks.findOne({ checklistId: checklist._id })
+                .sort({ dueAt: -1, dueDate: -1, createdAt: -1 })
+                .select("_id dueAt dueDate checklistOccurrenceKey status")
+                .lean();
+        const linkedTask = latestOccurrence || legacyTask;
+
         const recipientsById = new Map();
         [...selectedPCMembers, ...selectedNotifyMembers, ...assignedPeople, ...assigningPeople].forEach(user => {
             recipientsById.set(String(user._id), user);
         });
         const recipients = [...recipientsById.values()];
+
+        const submittedAt = new Date();
+        const { timeliness, cutoffAt, minutesAfterCutoff } = evaluateSubmissionTimeliness(submittedAt);
+        const submittedBy = (typeof req.body.submittedBy === "string" && req.body.submittedBy.trim())
+            ? req.body.submittedBy.trim()
+            : (req.authUser?.name || "");
+        const submittedById = req.authUser?._id || null;
+        const effectiveStatus = normalizedStatus || checklist.status || "Pending";
+        const occurrenceDateKey = linkedTask?.checklistOccurrenceKey
+            ? String(linkedTask.checklistOccurrenceKey).split(":").slice(1).join(":")
+            : getIstDateKey(linkedTask?.dueDate || linkedTask?.dueAt || checklist.plannedDate || submittedAt) || "";
+        const dueAt = linkedTask?.dueAt || linkedTask?.dueDate || checklist.plannedDate || null;
+
         const submittedResponse = {
             response,
             details,
-            status: normalizedStatus || checklist.status || "Pending",
+            status: effectiveStatus,
             attachmentNote,
-            submittedBy: typeof req.body.submittedBy === "string" ? req.body.submittedBy.trim() : "",
+            submittedBy,
+            submittedById,
             sentTo: recipients.map(user => ({
                 userId: user._id,
                 name: user.name,
                 department: user.department
-            }))
+            })),
+            submittedAt,
+            timeliness,
+            cutoffAt,
+            minutesAfterCutoff,
+            dueAt,
+            occurrenceId: linkedTask?._id || null,
+            occurrenceDateKey,
+            followUpTrackedAt: submittedAt,
+            followUpStatus: timeliness
         };
         checklist.responses.push(submittedResponse);
         if (normalizedStatus) {
@@ -364,39 +435,54 @@ const submitChecklistResponse = async (req, res) => {
         }
         await checklist.save();
 
-        if (normalizedStatus) {
-            const latestOccurrence = await ChecklistOccurrence.findOne({ checklistId: checklist._id }).sort({ dueAt: -1, dueDate: -1, createdAt: -1 });
-            const latestTask = latestOccurrence || await Tasks.findOne({ checklistId: checklist._id }).sort({ dueAt: -1, dueDate: -1, createdAt: -1 });
-            if (latestTask) {
-                latestTask.status = normalizedStatus;
-                if (normalizedStatus === "Completed") {
-                    latestTask.submittedAt = new Date();
-                    latestTask.submission = {
-                        summary: response,
-                        notes: details,
-                        evidenceUrl: attachmentNote
-                    };
+        if (linkedTask) {
+            const taskUpdate = {
+                submittedAt,
+                submission: {
+                    summary: response,
+                    notes: details,
+                    evidenceUrl: attachmentNote,
+                    status: effectiveStatus,
+                    submittedBy,
+                    submittedById,
+                    timeliness,
+                    minutesAfterCutoff,
+                    followUpTrackedAt: submittedAt
                 }
-                await latestTask.save();
+            };
+            if (normalizedStatus) {
+                taskUpdate.status = normalizedStatus;
+            }
+            if (latestOccurrence) {
+                if (normalizedStatus === "Completed" || normalizedStatus === "Cancelled") {
+                    taskUpdate.dueNotificationPending = false;
+                }
+                await ChecklistOccurrence.updateOne({ _id: latestOccurrence._id }, { $set: taskUpdate });
+            } else {
+                await Tasks.updateOne({ _id: legacyTask._id }, { $set: taskUpdate });
             }
         }
 
         const savedResponse = checklist.responses[checklist.responses.length - 1];
+        const responsePayload = enrichResponseForRead(
+            typeof savedResponse?.toObject === "function" ? savedResponse.toObject() : savedResponse
+        );
         res.status(201).json({
             success: true,
             message: "Checklist response submitted.",
-            data: savedResponse,
+            data: responsePayload,
             notificationStatus: { queued: true }
         });
         setImmediate(async () => {
             try {
+                const submittedTimeLabel = formatIstDateTime(submittedAt);
                 const notificationResults = await Promise.allSettled(recipients.map(recipient =>
                     ChecklistResponseNotification.create({
                         recipient: recipient._id,
                         checklistId: checklist._id,
                         responseId: savedResponse._id,
-                        title: "Checklist response submitted",
-                        message: `${savedResponse.submittedBy || "A team member"} submitted a response for "${checklist.taskName}". Response: ${response}${details ? ` Details: ${details}` : ""}`
+                        title: `Checklist response submitted (${timeliness})`,
+                        message: `${submittedBy || "A team member"} submitted a response for "${checklist.taskName}" at ${submittedTimeLabel} [${timeliness}]. Response: ${response}${details ? ` Details: ${details}` : ""}`
                     })
                 ));
                 notificationResults
@@ -406,8 +492,8 @@ const submitChecklistResponse = async (req, res) => {
                 await notifyChecklistEvent({
                     checklist,
                     eventType: normalizedStatus === "Completed" ? "completed" : "response",
-                    actorName: savedResponse.submittedBy || "",
-                    responseEntry: savedResponse,
+                    actorName: submittedBy || "",
+                    responseEntry: responsePayload,
                     customRecipients: recipients,
                     createInApp: true,
                     senderUserId: req.body.senderUserId
@@ -419,6 +505,82 @@ const submitChecklistResponse = async (req, res) => {
     } catch (error) {
         console.error("Error submitting checklist response:", error);
         return res.status(500).json({ success: false, message: error.message || "Unable to submit response." });
+    }
+};
+
+const addChecklistFollowUp = async (req, res) => {
+    try {
+        if (!mongoose.isValidObjectId(req.params.id)) {
+            return res.status(400).json({ success: false, message: "Invalid checklist ID." });
+        }
+
+        const note = typeof req.body.note === "string" ? req.body.note.trim() : "";
+        const rawStatus = typeof req.body.status === "string" ? req.body.status.trim() : "In Progress";
+        const allowedStatuses = ["Pending", "In Progress", "Follow-up Done", "Completed", "Escalated"];
+
+        if (!note) {
+            return res.status(400).json({ success: false, message: "Follow-up remarks cannot be empty." });
+        }
+        if (note.length > 2000) {
+            return res.status(400).json({ success: false, message: "Follow-up remarks cannot exceed 2,000 characters." });
+        }
+        if (rawStatus && !allowedStatuses.includes(rawStatus)) {
+            return res.status(400).json({ success: false, message: "Invalid follow-up status." });
+        }
+
+        let nextFollowUpDate = null;
+        if (req.body.nextFollowUpDate) {
+            const parsed = new Date(req.body.nextFollowUpDate);
+            if (Number.isNaN(parsed.getTime())) {
+                return res.status(400).json({ success: false, message: "Invalid next follow-up date." });
+            }
+            nextFollowUpDate = parsed;
+        }
+
+        let responseId = null;
+        if (req.body.responseId) {
+            if (!mongoose.isValidObjectId(req.body.responseId)) {
+                return res.status(400).json({ success: false, message: "Invalid response reference ID." });
+            }
+            responseId = req.body.responseId;
+        }
+
+        const checklist = await Checklists.findById(req.params.id);
+        if (!checklist) {
+            return res.status(404).json({ success: false, message: "Checklist not found." });
+        }
+
+        const followedUpAt = new Date();
+        const { timeliness, minutesAfterCutoff } = evaluateSubmissionTimeliness(followedUpAt);
+        const followedUpBy = (typeof req.body.followedUpBy === "string" && req.body.followedUpBy.trim())
+            ? req.body.followedUpBy.trim()
+            : (req.authUser?.name || "");
+        const followedUpById = req.authUser?._id || null;
+
+        checklist.followUps.push({
+            note,
+            status: rawStatus || "In Progress",
+            nextFollowUpDate,
+            followedUpBy,
+            followedUpById,
+            timeliness,
+            minutesAfterCutoff,
+            responseId,
+            followedUpAt
+        });
+
+        await checklist.save();
+        const saved = checklist.followUps[checklist.followUps.length - 1];
+        const payload = enrichFollowUpForRead(typeof saved?.toObject === "function" ? saved.toObject() : saved);
+
+        return res.status(201).json({
+            success: true,
+            message: "Follow-up response saved.",
+            data: payload
+        });
+    } catch (error) {
+        console.error("Error saving checklist follow-up:", error);
+        return res.status(500).json({ success: false, message: error.message || "Unable to save follow-up." });
     }
 };
 
@@ -1189,6 +1351,7 @@ module.exports = {
     getChecklistOccurrences,
     getChecklistById,
     submitChecklistResponse,
+    addChecklistFollowUp,
     importChecklistsExcel,
     updateChecklist,
     deleteChecklist

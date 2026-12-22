@@ -5,6 +5,7 @@ const {
     getChecklistOccurrences,
     getChecklistById,
     submitChecklistResponse,
+    addChecklistFollowUp,
     importChecklistsExcel,
     updateChecklist,
     deleteChecklist
@@ -70,6 +71,7 @@ const handleResponseAttachmentUpload = (req, res, next) => {
 router.post("/", requireModuleAccess("checklists", "create"), addChecklist);
 router.post("/import-excel", requireModuleAccess("checklists", "create"), handleExcelUpload, importChecklistsExcel);
 router.post("/:id/responses", requireModuleAccess("checklists", "edit"), handleResponseAttachmentUpload, submitChecklistResponse);
+router.post("/:id/follow-ups", requireModuleAccess("checklists", "edit"), addChecklistFollowUp);
 router.get("/", requireModuleAccess("checklists", "view"), getChecklists);
 router.get("/occurrences", requireModuleAccess("checklists", "view"), getChecklistOccurrences);
 router.get("/:id", requireModuleAccess("checklists", "view"), getChecklistById);

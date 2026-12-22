@@ -2,8 +2,16 @@ const cron = require("node-cron");
 const Checklists = require("../models/cheacklist");
 const ChecklistOccurrence = require("../models/checklistOccurrence");
 const { notifyChecklistEvent } = require("../comman/notificationService");
+const {
+    CHECKLIST_TIMEZONE,
+    WORKING_END_MINUTES,
+    getIstDateKey,
+    getIstParts,
+    isWithinWorkingHours,
+    hasReachedConfiguredTime
+} = require("../utils/checklistTiming");
 
-const timezone = "Asia/Kolkata";
+const timezone = CHECKLIST_TIMEZONE;
 
 const getDateKey = value => {
     if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value)) {
@@ -14,16 +22,7 @@ const getDateKey = value => {
     return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
 };
 
-const getTodayKey = () => {
-    const parts = new Intl.DateTimeFormat("en", {
-        timeZone: timezone,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit"
-    }).formatToParts(new Date());
-    const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
-    return `${values.year}-${values.month}-${values.day}`;
-};
+const getTodayKey = () => getIstDateKey(new Date());
 
 const addDays = (dateKey, amount) => {
     const date = new Date(`${dateKey}T00:00:00.000Z`);
@@ -86,10 +85,16 @@ const makeDueAt = (dateKey, time) => {
     return new Date(Date.UTC(year, month - 1, day, hours, minutes) - 330 * 60000);
 };
 
-const generateOccurrence = async (checklist, dateKey) => {
+const generateOccurrence = async (checklist, dateKey, todayKey, now) => {
     const occurrenceKey = `${checklist._id}:${dateKey}`;
     const dueAt = makeDueAt(dateKey, checklist.reminderStartingTime);
     const reminderDays = Number(checklist.setReminderBeforeDays) || 0;
+    const isToday = dateKey === todayKey;
+    const nowParts = getIstParts(now);
+    const withinWindow = Boolean(nowParts) && isWithinWorkingHours(now);
+    const reachedTime = hasReachedConfiguredTime(checklist.reminderStartingTime, now);
+    const shouldNotifyNow = isToday && withinWindow && reachedTime;
+    const deferNotification = isToday && !shouldNotifyNow && Boolean(nowParts) && nowParts.totalMinutes <= WORKING_END_MINUTES;
 
     try {
         const createdTask = await ChecklistOccurrence.create({
@@ -110,21 +115,78 @@ const generateOccurrence = async (checklist, dateKey) => {
             priority: checklist.priority,
             status: "Pending",
             checklistId: checklist._id,
-            checklistOccurrenceKey: occurrenceKey
+            checklistOccurrenceKey: occurrenceKey,
+            dueNotificationPending: deferNotification,
+            dueNotificationSentAt: shouldNotifyNow ? now : null
         });
         console.log(`Recurring checklist task created: ${occurrenceKey}`);
-        await notifyChecklistEvent({
-            checklist,
-            eventType: "due",
-            task: createdTask
-        });
+        if (shouldNotifyNow) {
+            await notifyChecklistEvent({
+                checklist,
+                eventType: "due",
+                task: createdTask
+            });
+        }
     } catch (error) {
         if (error.code === 11000) return;
         throw error;
     }
 };
 
-const processChecklist = async (checklist, todayKey) => {
+const dispatchPendingDueNotifications = async (todayKey, now) => {
+    const pendingOccurrences = await ChecklistOccurrence.find({
+        dueNotificationPending: true,
+        status: { $nin: ["Completed", "Cancelled"] }
+    }).lean();
+
+    if (!pendingOccurrences.length) return;
+
+    const checklistIds = [...new Set(pendingOccurrences.map(occ => String(occ.checklistId)).filter(Boolean))];
+    const checklists = await Checklists.find({ _id: { $in: checklistIds } }).lean();
+    const checklistMap = new Map(checklists.map(item => [String(item._id), item]));
+    const staleIds = [];
+
+    for (const occ of pendingOccurrences) {
+        const occDateKey = getDateKey(occ.dueDate);
+        const checklist = checklistMap.get(String(occ.checklistId));
+
+        if (!checklist || checklist.isActive === false || occDateKey !== todayKey) {
+            staleIds.push(occ._id);
+            continue;
+        }
+
+        if (!hasReachedConfiguredTime(checklist.reminderStartingTime, now)) {
+            continue;
+        }
+
+        const claimed = await ChecklistOccurrence.findOneAndUpdate(
+            { _id: occ._id, dueNotificationPending: true },
+            { $set: { dueNotificationPending: false, dueNotificationSentAt: now } },
+            { new: true }
+        ).lean();
+
+        if (!claimed) continue;
+
+        try {
+            await notifyChecklistEvent({
+                checklist,
+                eventType: "due",
+                task: claimed
+            });
+        } catch (error) {
+            console.error(`Deferred checklist notification failed for ${occ._id}:`, error);
+        }
+    }
+
+    if (staleIds.length) {
+        await ChecklistOccurrence.updateMany(
+            { _id: { $in: staleIds }, dueNotificationPending: true },
+            { $set: { dueNotificationPending: false } }
+        );
+    }
+};
+
+const processChecklist = async (checklist, todayKey, now) => {
     const startKey = getDateKey(checklist.plannedDate);
     const lastProcessedKey = getDateKey(checklist.lastProcessedDate);
     let dateKey = lastProcessedKey ? addDays(lastProcessedKey, 1) : todayKey;
@@ -132,7 +194,7 @@ const processChecklist = async (checklist, todayKey) => {
 
     while (dateKey <= todayKey) {
         if (isScheduledOn(checklist, dateKey)) {
-            await generateOccurrence(checklist, dateKey);
+            await generateOccurrence(checklist, dateKey, todayKey, now);
         }
         dateKey = addDays(dateKey, 1);
     }
@@ -145,21 +207,38 @@ const processChecklist = async (checklist, todayKey) => {
     }
 };
 
-const generateDueChecklistTasks = async () => {
-    const todayKey = getTodayKey();
-    const checklists = await Checklists.find({
-        isActive: { $ne: false },
-        frequency: { $in: ["Daily", "Weekly", "Monthly", "Quarterly", "Yearly", "Custom"] },
-        plannedDate: { $ne: null, $lte: new Date(`${todayKey}T23:59:59.999Z`) },
-        assignedTo: { $ne: null }
-    });
+let isSchedulerRunning = false;
 
-    for (const checklist of checklists) {
-        try {
-            await processChecklist(checklist, todayKey);
-        } catch (error) {
-            console.error(`Recurring checklist scheduler failed for ${checklist._id}:`, error);
+const generateDueChecklistTasks = async () => {
+    if (isSchedulerRunning) return;
+    isSchedulerRunning = true;
+    try {
+        const now = new Date();
+        const todayKey = getTodayKey();
+        const checklists = await Checklists.find({
+            isActive: { $ne: false },
+            frequency: { $in: ["Daily", "Weekly", "Monthly", "Quarterly", "Yearly", "Custom"] },
+            plannedDate: { $ne: null, $lte: new Date(`${todayKey}T23:59:59.999Z`) },
+            assignedTo: { $ne: null }
+        }).lean();
+
+        for (const checklist of checklists) {
+            try {
+                await processChecklist(checklist, todayKey, now);
+            } catch (error) {
+                console.error(`Recurring checklist scheduler failed for ${checklist._id}:`, error);
+            }
         }
+
+        if (isWithinWorkingHours(now)) {
+            try {
+                await dispatchPendingDueNotifications(todayKey, now);
+            } catch (error) {
+                console.error("Deferred checklist notification dispatch failed:", error);
+            }
+        }
+    } finally {
+        isSchedulerRunning = false;
     }
 };
 

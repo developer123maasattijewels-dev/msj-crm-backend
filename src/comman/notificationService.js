@@ -414,6 +414,26 @@ const notifyChecklistEvent = async ({
         }
 
         const assigneeName = checklist.assignedTo?.name || (recipients.find((r) => String(r._id) === String(checklist.assignedTo?._id || checklist.assignedTo))?.name) || "";
+        const submittedAtFormatted = responseEntry?.submittedAt
+            ? new Date(responseEntry.submittedAt).toLocaleString("en-IN", {
+                day: "2-digit",
+                month: "short",
+                year: "numeric",
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+                hour12: true,
+                timeZone: "Asia/Kolkata"
+            })
+            : "";
+        const responseTimeliness = responseEntry?.timeliness || "";
+        if ((eventType === "response" || eventType === "completed") && responseEntry) {
+            if (eventType === "completed" && responseEntry.response) {
+                message = `${responseEntry.submittedBy || "A team member"} marked checklist "${task?.title || checklist.taskName}" as Completed${responseTimeliness ? ` (${responseTimeliness})` : ""}.\n\nResponse: ${responseEntry.response}${responseEntry.details ? `\nDetails: ${responseEntry.details}` : ""}`;
+            } else if (eventType === "response" && responseTimeliness) {
+                title = `Checklist Response (${responseTimeliness}): ${checklist.taskName}`;
+            }
+        }
         const details = [
             { label: "Checklist Task", value: checklist.taskName || task?.title || "-" },
             { label: "Frequency", value: checklist.frequency || "One Time" },
@@ -423,6 +443,13 @@ const notifyChecklistEvent = async ({
             { label: "Assigned By", value: checklist.assignedBy || "-" },
             ...(assigneeName ? [{ label: "Assigned To", value: assigneeName }] : []),
             ...(checklist.groupName ? [{ label: "Group", value: checklist.groupName }] : []),
+            ...(responseEntry?.submittedBy ? [{ label: "Submitted By", value: responseEntry.submittedBy }] : []),
+            ...(submittedAtFormatted ? [{ label: "Submitted At", value: submittedAtFormatted }] : []),
+            ...(responseTimeliness ? [{ label: "Timeliness", value: responseTimeliness }] : []),
+            ...(responseEntry?.status ? [{ label: "Response Status", value: responseEntry.status }] : []),
+            ...(responseEntry?.response ? [{ label: "Response", value: responseEntry.response }] : []),
+            ...(responseEntry?.details ? [{ label: "Remarks / Details", value: responseEntry.details }] : []),
+            ...(responseEntry?.attachmentNote ? [{ label: "Attachment / Proof", value: responseEntry.attachmentNote }] : []),
             ...(checklist.message ? [{ label: "Instructions", value: checklist.message }] : [])
         ];
 
