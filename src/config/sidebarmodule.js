@@ -255,6 +255,16 @@ const sidebarModules = [
         actions: ["view", "create", "edit", "delete", "approve", "export"],
         description: "Internal staff task delegation, deadlines, status and priority tracking"
     },
+    {
+        key: "tasks-all",
+        name: "View All Tasks",
+        route: "/tasks",
+        parentKey: "tasks",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view"],
+        description: "Allow user to view all team tasks instead of only tasks assigned to them"
+    },
 
     // CHECKLISTS
     {

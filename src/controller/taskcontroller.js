@@ -2,9 +2,42 @@ const Tasks = require("../models/taskmodel");
 const mongoose = require("mongoose");
 const Leads = require("../models/Leads");
 const Users = require("../models/usermodel");
+const Access = require("../models/Access");
 const Checklists = require("../models/cheacklist");
 const Notification = require("../models/notificationModel");
 const { notifyChecklistEvent, notifyTaskEvent } = require("../comman/notificationService");
+
+const getActorContext = (req) => {
+    const userId = String(req.authUser?._id || "").trim();
+    const role = String(req.authUser?.role || "").trim().toLowerCase();
+    const isAdmin = ["admin", "superadmin", "owner"].includes(role);
+    const validUserId = mongoose.Types.ObjectId.isValid(userId) ? userId : null;
+    return { userId: validUserId, role, isAdmin };
+};
+
+const hasAllTasksPermission = async (actor) => {
+    if (actor.isAdmin) return true;
+    if (!actor.userId) return false;
+    const record = await Access.findOne({
+        userId: actor.userId,
+        resourceKey: "tasks-all",
+        permissions: "view"
+    }).select("_id").lean();
+    return Boolean(record);
+};
+
+const canAccessTask = async (task, actor) => {
+    if (!task) return false;
+    if (actor.isAdmin) return true;
+    if (await hasAllTasksPermission(actor)) return true;
+    if (!actor.userId) return false;
+    const assignedId = task.assignedTo?._id
+        ? String(task.assignedTo._id)
+        : task.assignedTo
+            ? String(task.assignedTo)
+            : "";
+    return assignedId === actor.userId;
+};
 
 const isCompletedStatus = status => String(status || "").toLowerCase() === "completed";
 
@@ -242,8 +275,21 @@ const getTask = async (req, res) => {
             query.taskType = { $ne: "Checklist" };
         }
 
-        // AssignedTo filter
-        if (assignedTo && assignedTo !== "all") {
+        // AssignedTo filter: non-admin without 'tasks-all' only sees tasks assigned to them
+        const actor = getActorContext(req);
+        const canViewAll = await hasAllTasksPermission(actor);
+        if (!canViewAll) {
+            if (!actor.userId) {
+                return res.status(200).json({
+                    success: true,
+                    message: "Tasks fetched successfully.",
+                    Tasks: [],
+                    tasks: [],
+                    count: 0
+                });
+            }
+            query.assignedTo = actor.userId;
+        } else if (assignedTo && assignedTo !== "all") {
             if (mongoose.isValidObjectId(assignedTo)) {
                 query.assignedTo = assignedTo;
             }
@@ -306,6 +352,14 @@ const getById = async (req, res) => {
             });
         }
 
+        const actor = getActorContext(req);
+        if (!(await canAccessTask(task, actor))) {
+            return res.status(403).json({
+                success: false,
+                message: "Only admin, permitted users, or the assigned user can view this task."
+            });
+        }
+
         const obj = task.toObject();
         if (!obj.taskId) {
             obj.taskId = `TSK-${obj._id.toString().slice(-4).toUpperCase()}`;
@@ -346,6 +400,14 @@ const update = async (req, res) => {
             return res.status(404).json({
                 success: false,
                 message: "Task not found."
+            });
+        }
+
+        const actor = getActorContext(req);
+        if (!(await canAccessTask(task, actor))) {
+            return res.status(403).json({
+                success: false,
+                message: "Only admin, permitted users, or the assigned user can update this task."
             });
         }
 
@@ -475,6 +537,14 @@ const updateStatus = async (req, res) => {
             });
         }
 
+        const actor = getActorContext(req);
+        if (!(await canAccessTask(task, actor))) {
+            return res.status(403).json({
+                success: false,
+                message: "Only admin, permitted users, or the assigned user can update this task status."
+            });
+        }
+
         const wasCompleted = isCompletedStatus(task.status);
         if (status) {
             task.status = status;
@@ -528,20 +598,30 @@ const deleteTask = async (req, res) => {
     try {
         const { id } = req.params;
 
-        let deleted = null;
+        let task = null;
         if (mongoose.isValidObjectId(id)) {
-            deleted = await Tasks.findByIdAndDelete(id);
+            task = await Tasks.findById(id);
         }
-        if (!deleted) {
-            deleted = await Tasks.findOneAndDelete({ taskId: id });
+        if (!task) {
+            task = await Tasks.findOne({ taskId: id });
         }
 
-        if (!deleted) {
+        if (!task) {
             return res.status(404).json({
                 success: false,
                 message: "Task not found or already deleted."
             });
         }
+
+        const actor = getActorContext(req);
+        if (!(await canAccessTask(task, actor))) {
+            return res.status(403).json({
+                success: false,
+                message: "Only admin, permitted users, or the assigned user can delete this task."
+            });
+        }
+
+        const deleted = await Tasks.findByIdAndDelete(task._id);
 
         return res.status(200).json({
             success: true,
