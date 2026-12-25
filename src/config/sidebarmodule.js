@@ -112,6 +112,16 @@ const sidebarModules = [
         actions: ["view", "create", "edit", "delete", "export"],
         description: "Private daily work logs (visible only to Admin and the creator)"
     },
+    {
+        key: "followups-all",
+        name: "View All Follow-ups",
+        route: "/followups",
+        parentKey: "followups",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        actions: ["view"],
+        description: "Allow user to view all team follow-ups instead of only their own created follow-ups"
+    },
 
     // ORDERS
     {
@@ -132,6 +142,16 @@ const sidebarModules = [
         showInSidebar: false,
         actions: ["view", "edit", "delete", "export"],
         description: "View order specifications, edit details, delete from details, and print/export order slips"
+    },
+    {
+        key: "orders-all",
+        name: "View All Orders",
+        route: "/orders",
+        parentKey: "orders",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        actions: ["view"],
+        description: "Allow user to view all orders across all users and departments instead of only their own or assigned orders"
     },
     {
         key: "receipts",

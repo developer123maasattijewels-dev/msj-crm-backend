@@ -1,6 +1,7 @@
 
 const mongoose = require('mongoose');
 const FollowUp = require('../models/followups');
+const Access = require('../models/Access');
 const { notifyFollowUpEvent } = require('../comman/notificationService');
 const FOLLOW_UP_TYPES = ['client', 'sales', 'excel', 'meeting', 'daily'];
 
@@ -12,16 +13,32 @@ const getActorContext = (req) => {
   return { userId: validUserId, role, isAdmin };
 };
 
-const canAccessDailyFollowUp = (followUp, actor) => {
-  if (!followUp || followUp.followUpType !== 'daily') return true;
+const hasAllFollowUpsPermission = async (actor) => {
   if (actor.isAdmin) return true;
   if (!actor.userId) return false;
-  const creatorId = followUp.createdBy?._id
+  const record = await Access.findOne({
+    userId: actor.userId,
+    resourceKey: 'followups-all',
+    permissions: 'view'
+  }).select('_id').lean();
+  return Boolean(record);
+};
+
+const getFollowUpCreatorId = (followUp) => {
+  if (!followUp) return '';
+  return followUp.createdBy?._id
     ? String(followUp.createdBy._id)
     : followUp.createdBy
       ? String(followUp.createdBy)
       : '';
-  return creatorId === actor.userId;
+};
+
+const canAccessFollowUpRecord = async (followUp, actor) => {
+  if (!followUp) return false;
+  if (actor.isAdmin) return true;
+  if (await hasAllFollowUpsPermission(actor)) return true;
+  if (!actor.userId) return false;
+  return getFollowUpCreatorId(followUp) === actor.userId;
 };
 
 const getPermittedFollowUpTypes = (req) => {
@@ -131,33 +148,22 @@ exports.getFollowUps = async (req, res) => {
     if (createdBy) filter.createdBy = createdBy;
     if (department) filter.department = department;
 
-    // Daily working records are strictly private to Admin and the creator
-    if (!actor.isAdmin) {
-      if (followUpType === 'daily') {
-        if (!actor.userId) {
-          return res.status(200).json({
-            success: true,
-            message: 'Follow Ups fetched successfully',
-            total: 0,
-            page: 1,
-            limit: Math.max(1, Math.min(100, Number(limit) || 10)),
-            totalPages: 0,
-            data: []
-          });
-        }
-        filter.createdBy = actor.userId;
-      } else if (!followUpType) {
-        if (actor.userId) {
-          andConditions.push({
-            $or: [
-              { followUpType: { $ne: 'daily' } },
-              { followUpType: 'daily', createdBy: actor.userId }
-            ]
-          });
-        } else {
-          filter.followUpType = { $ne: 'daily' };
-        }
+    // Only Admin or users with 'followups-all' view permission can see all follow-ups;
+    // all other users only see their own created follow-ups.
+    const canViewAll = await hasAllFollowUpsPermission(actor);
+    if (!canViewAll) {
+      if (!actor.userId) {
+        return res.status(200).json({
+          success: true,
+          message: 'Follow Ups fetched successfully',
+          total: 0,
+          page: 1,
+          limit: Math.max(1, Math.min(100, Number(limit) || 10)),
+          totalPages: 0,
+          data: []
+        });
       }
+      filter.createdBy = actor.userId;
     }
 
     if (status) {
@@ -270,13 +276,14 @@ exports.getFollowUpById = async (req, res) => {
       });
     }
 
-    if (!canAccessDailyFollowUp(followUp, getActorContext(req))) {
+    const actor = getActorContext(req);
+    if (!(await canAccessFollowUpRecord(followUp, actor))) {
       return res.status(403).json({
         success: false,
-        message: 'Only admin or the creator can view this daily working record'
+        message: 'Only admin, permitted users, or the creator can view this follow-up record'
       });
     }
-    if (!canViewFollowUpType(followUp.followUpType, req, getActorContext(req))) {
+    if (!canViewFollowUpType(followUp.followUpType, req, actor)) {
       return res.status(403).json({
         success: false,
         message: 'You do not have permission to view this follow-up type.'
@@ -333,10 +340,11 @@ exports.updateFollowUp = async (req, res) => {
       });
     }
 
-    if (!canAccessDailyFollowUp(existing, getActorContext(req))) {
+    const actor = getActorContext(req);
+    if (!(await canAccessFollowUpRecord(existing, actor))) {
       return res.status(403).json({
         success: false,
-        message: 'Only admin or the creator can update this daily working record'
+        message: 'Only admin, permitted users, or the creator can update this follow-up record'
       });
     }
     if (
@@ -359,10 +367,10 @@ exports.updateFollowUp = async (req, res) => {
       }
     ).populate('createdBy', 'name email department designation');
 
-    if (!canAccessDailyFollowUp(followUp, getActorContext(req))) {
+    if (!(await canAccessFollowUpRecord(followUp, actor))) {
       return res.status(403).json({
         success: false,
-        message: 'Only admin or the creator can view this daily working record'
+        message: 'Only admin, permitted users, or the creator can view this follow-up record'
       });
     }
 
@@ -403,10 +411,11 @@ exports.deleteFollowUp = async (req, res) => {
       });
     }
 
-    if (!canAccessDailyFollowUp(existing, getActorContext(req))) {
+    const actor = getActorContext(req);
+    if (!(await canAccessFollowUpRecord(existing, actor))) {
       return res.status(403).json({
         success: false,
-        message: 'Only admin or the creator can delete this daily working record'
+        message: 'Only admin, permitted users, or the creator can delete this follow-up record'
       });
     }
 

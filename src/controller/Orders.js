@@ -107,9 +107,15 @@ const isJobCardUser = (user, accessRecords = []) => {
     );
 };
 
+const hasAllOrdersAccess = (accessRecords = []) =>
+    accessRecords.some(
+        r => r.resourceKey === 'orders-all' && r.permissions?.includes('view')
+    );
+
 const canUserViewOrder = (order, user, accessRecords = []) => {
     if (!order || !user) return false;
     if (normalizeStr(user.role) === 'admin') return true;
+    if (hasAllOrdersAccess(accessRecords)) return true;
 
     if (order.createdBy && String(order.createdBy) === String(user._id)) {
         return true;
@@ -848,6 +854,9 @@ const buildOrderVisibilityQuery = (user, accessRecords = []) => {
         return { _id: null };
     }
     if (normalizeStr(user.role) === 'admin') {
+        return {};
+    }
+    if (hasAllOrdersAccess(accessRecords)) {
         return {};
     }
 
