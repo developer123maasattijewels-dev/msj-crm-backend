@@ -73,14 +73,16 @@ const checkTaskReminders = async () => {
         let pcTeamRecipients = null;
 
         for (const task of activeTasks) {
+            const [dueHours, dueMinutes] = String(task.dueTime || "11:00").split(":").map(Number);
             const dueAt = task.dueAt || (
-                task.dueDate
+                task.dueDate && Number.isInteger(dueHours) && Number.isInteger(dueMinutes)
                     ? new Date(Date.UTC(
                         task.dueDate.getUTCFullYear(),
                         task.dueDate.getUTCMonth(),
                         task.dueDate.getUTCDate(),
-                        ...String(task.dueTime || "11:00").split(":").map(Number)
-                    ))
+                        dueHours,
+                        dueMinutes
+                    ) - 330 * 60000)
                     : null
             );
 
@@ -94,8 +96,11 @@ const checkTaskReminders = async () => {
                 const reminderAt = new Date(
                     dueAt.getTime() - reminderMinutesBefore * 60 * 1000
                 );
+                const reminderWindowEnd = reminderMinutesBefore === 0
+                    ? new Date(dueAt.getTime() + 5 * 60 * 1000)
+                    : dueAt;
 
-                if (reminderAt <= now) {
+                if (reminderAt <= now && now < reminderWindowEnd) {
                     await createAndSend({
                         task,
                         type: "task_reminder",
