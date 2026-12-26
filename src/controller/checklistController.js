@@ -14,7 +14,10 @@ const {
     enrichResponseForRead,
     enrichFollowUpForRead,
     formatIstDateTime,
-    getIstDateKey
+    getIstDateKey,
+    getIstParts,
+    hasReachedConfiguredTime,
+    WORKING_END_MINUTES
 } = require("../utils/checklistTiming");
 const XLSX = require("xlsx");
 
@@ -1300,6 +1303,56 @@ const updateChecklist = async (req, res) => {
         if (!checklist) {
             return res.status(404).json({ success: false, message: "Checklist not found." });
         }
+        const scheduleFieldsChanged =
+            update.plannedDate !== undefined ||
+            update.frequency !== undefined ||
+            update.weeklyDays !== undefined ||
+            update.monthlyDay !== undefined ||
+            update.customIntervalDays !== undefined;
+
+        if (scheduleFieldsChanged) {
+            await Checklists.updateOne({ _id: checklist._id }, { $set: { lastProcessedDate: null } });
+        }
+
+        const todayKey = getIstDateKey(new Date());
+        if (todayKey) {
+            const occKey = `${checklist._id}:${todayKey}`;
+            const timeStr = checklist.reminderStartingTime || "09:00";
+            const [hours, minutes] = String(timeStr).split(":").map(Number);
+            const [year, month, day] = todayKey.split("-").map(Number);
+            const dueAt = Number.isInteger(hours) && Number.isInteger(minutes)
+                ? new Date(Date.UTC(year, month - 1, day, hours, minutes) - 330 * 60000)
+                : null;
+
+            const occSet = {
+                title: checklist.taskName,
+                description: checklist.message,
+                instructions: checklist.message,
+                assignedTo: checklist.assignedTo,
+                assignPC: checklist.assignPC || null,
+                notifyPCTeamUsersWhenDue: checklist.notifyMe ? checklist.notifyPCTeamUsersWhenDue : [],
+                notifyPCTeamWhenDue: checklist.notifyMe && checklist.notifyPCTeamWhenDue,
+                dueTime: timeStr,
+                priority: checklist.priority,
+                ...(dueAt ? { dueAt } : {})
+            };
+
+            if (update.reminderStartingTime !== undefined || update.assignedTo !== undefined || scheduleFieldsChanged) {
+                const now = new Date();
+                const nowParts = getIstParts(now);
+                const reached = hasReachedConfiguredTime(timeStr, now);
+                if (!reached && nowParts && nowParts.totalMinutes <= WORKING_END_MINUTES) {
+                    occSet.dueNotificationPending = true;
+                    occSet.dueNotificationSentAt = null;
+                }
+            }
+
+            await ChecklistOccurrence.updateOne(
+                { checklistOccurrenceKey: occKey, status: { $nin: ["Completed", "Cancelled"] } },
+                { $set: occSet }
+            );
+        }
+
         const assigneeChanged =
             String(previous.assignedTo || "") !== String(checklist.assignedTo || "") ||
             String(previous.auditor || "") !== String(checklist.auditor || "") ||

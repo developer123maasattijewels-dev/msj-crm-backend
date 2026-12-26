@@ -18,8 +18,7 @@ const getDateKey = value => {
         return value.slice(0, 10);
     }
     if (!value) return null;
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date.toISOString().slice(0, 10);
+    return getIstDateKey(value);
 };
 
 const getTodayKey = () => getIstDateKey(new Date());
@@ -40,6 +39,7 @@ const isScheduledOn = (checklist, dateKey) => {
     const start = new Date(`${startKey}T00:00:00.000Z`);
     const frequency = checklist.frequency;
 
+    if (frequency === "One Time") return dateKey === startKey;
     if (frequency === "Daily") return true;
     if (frequency === "Weekly") {
         return Array.isArray(checklist.weeklyDays) &&
@@ -88,7 +88,6 @@ const makeDueAt = (dateKey, time) => {
 const generateOccurrence = async (checklist, dateKey, todayKey, now) => {
     const occurrenceKey = `${checklist._id}:${dateKey}`;
     const dueAt = makeDueAt(dateKey, checklist.reminderStartingTime);
-    const reminderDays = Number(checklist.setReminderBeforeDays) || 0;
     const isToday = dateKey === todayKey;
     const nowParts = getIstParts(now);
     const withinWindow = Boolean(nowParts) && isWithinWorkingHours(now);
@@ -109,9 +108,7 @@ const generateOccurrence = async (checklist, dateKey, todayKey, now) => {
             dueDate: new Date(`${dateKey}T00:00:00.000Z`),
             dueAt,
             dueTime: checklist.reminderStartingTime || "09:00",
-            reminderMinutesBefore: checklist.setReminder && reminderDays > 0
-                ? Math.min(reminderDays * 1440, 1440)
-                : null,
+            reminderMinutesBefore: null,
             priority: checklist.priority,
             status: "Pending",
             checklistId: checklist._id,
@@ -121,11 +118,16 @@ const generateOccurrence = async (checklist, dateKey, todayKey, now) => {
         });
         console.log(`Recurring checklist task created: ${occurrenceKey}`);
         if (shouldNotifyNow) {
-            await notifyChecklistEvent({
+            const notifyResult = await notifyChecklistEvent({
                 checklist,
                 eventType: "due",
                 task: createdTask
             });
+            if (notifyResult?.email?.skipped) {
+                console.warn(`Checklist due email skipped for ${occurrenceKey}: ${notifyResult.email.reason}`);
+            } else if (notifyResult?.email?.failed > 0) {
+                console.error(`Checklist due email failed for ${occurrenceKey}:`, notifyResult.email.errors);
+            }
         }
     } catch (error) {
         if (error.code === 11000) return;
@@ -168,11 +170,16 @@ const dispatchPendingDueNotifications = async (todayKey, now) => {
         if (!claimed) continue;
 
         try {
-            await notifyChecklistEvent({
+            const notifyResult = await notifyChecklistEvent({
                 checklist,
                 eventType: "due",
                 task: claimed
             });
+            if (notifyResult?.email?.skipped) {
+                console.warn(`Deferred checklist due email skipped for ${occ._id}: ${notifyResult.email.reason}`);
+            } else if (notifyResult?.email?.failed > 0) {
+                console.error(`Deferred checklist due email failed for ${occ._id}:`, notifyResult.email.errors);
+            }
         } catch (error) {
             console.error(`Deferred checklist notification failed for ${occ._id}:`, error);
         }
@@ -217,7 +224,7 @@ const generateDueChecklistTasks = async () => {
         const todayKey = getTodayKey();
         const checklists = await Checklists.find({
             isActive: { $ne: false },
-            frequency: { $in: ["Daily", "Weekly", "Monthly", "Quarterly", "Yearly", "Custom"] },
+            frequency: { $in: ["One Time", "Daily", "Weekly", "Monthly", "Quarterly", "Yearly", "Custom"] },
             plannedDate: { $ne: null, $lte: new Date(`${todayKey}T23:59:59.999Z`) },
             assignedTo: { $ne: null }
         }).lean();
@@ -243,11 +250,11 @@ const generateDueChecklistTasks = async () => {
 };
 
 const startChecklistScheduler = () => {
-    cron.schedule("*/5 * * * *", generateDueChecklistTasks, { timezone });
+    cron.schedule("* * * * *", generateDueChecklistTasks, { timezone });
     generateDueChecklistTasks().catch(error => {
         console.error("Checklist scheduler startup run failed:", error);
     });
-    console.log("Checklist scheduler started.");
+    console.log("Checklist scheduler started (every 1 minute).");
 };
 
 module.exports = {

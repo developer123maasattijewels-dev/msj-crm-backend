@@ -95,14 +95,26 @@ const getEmailCredentials = async ({ auth, senderUserId } = {}) => {
     };
 };
 
-const createTransporter = (email, appPassword) =>
-    nodemailer.createTransport({
+const transporterCache = new Map();
+
+const createTransporter = (email, appPassword) => {
+    const key = `${email}:${appPassword}`;
+    if (transporterCache.has(key)) {
+        return transporterCache.get(key);
+    }
+    const transporter = nodemailer.createTransport({
         service: "gmail",
+        pool: true,
+        maxConnections: 3,
+        maxMessages: 100,
         auth: {
             user: email,
             pass: appPassword
         }
     });
+    transporterCache.set(key, transporter);
+    return transporter;
+};
 
 const buildEmailTemplate = ({
     eyebrow = "NOTIFICATION",

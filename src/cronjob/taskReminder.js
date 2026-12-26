@@ -112,7 +112,11 @@ const checkTaskReminders = async () => {
                 }
             }
 
-            if (dueAt <= now) {
+            const overdueAt = task.checklistId
+                ? new Date(dueAt.getTime() + 30 * 60 * 1000)
+                : dueAt;
+
+            if (overdueAt <= now) {
                 const recipients = [task.assignedTo, ...(task.notifyPCTeamUsersWhenDue || [])];
                 if (!task.notifyPCTeamUsersWhenDue?.length && task.notifyPCTeamWhenDue) {
                     if (pcTeamRecipients === null) {

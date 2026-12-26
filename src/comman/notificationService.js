@@ -220,6 +220,15 @@ const dispatchNotifications = async ({
         senderUserId
     });
 
+    if (emailResult?.skipped) {
+        console.warn("[NotificationService] Email skipped:", emailResult.reason, {
+            title,
+            recipientCount: combinedEmails.length
+        });
+    } else if (emailResult?.failed > 0) {
+        console.error("[NotificationService] Email send failures:", emailResult.errors);
+    }
+
     return {
         recipients: uniqueUsers.length,
         inAppSent,
@@ -384,7 +393,9 @@ const notifyChecklistEvent = async ({
         } else if (eventType === "due") {
             const ids = [
                 checklist.assignedTo?._id || checklist.assignedTo,
-                checklist.assignPC?._id || checklist.assignPC
+                checklist.assignPC?._id || checklist.assignPC,
+                checklist.auditor?._id || checklist.auditor,
+                ...(checklist.notifyMe ? (checklist.notifyPCTeamUsersWhenDue || []).map((u) => u._id || u) : [])
             ].filter(Boolean);
             recipients = await findUsersByIds(ids);
             type = "checklist_due";
