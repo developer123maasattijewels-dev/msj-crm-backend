@@ -1000,7 +1000,16 @@ const getOrders = async (req, res) => {
 
         // Job card filter
         const jobCardParam = String(req.query.jobCard || '').trim();
-        if (jobCardParam) {
+        if (jobCardParam === '__blank__') {
+            filterConditions.push({
+                $and: [
+                    { $or: [{ jobCardNo: { $exists: false } }, { jobCardNo: null }, { jobCardNo: '' }] },
+                    { $or: [{ 'customFields.Job Card No': { $exists: false } }, { 'customFields.Job Card No': null }, { 'customFields.Job Card No': '' }] },
+                    { $or: [{ 'customFields.Job Card Number': { $exists: false } }, { 'customFields.Job Card Number': null }, { 'customFields.Job Card Number': '' }] },
+                    { $or: [{ 'customFields.jobCardNo': { $exists: false } }, { 'customFields.jobCardNo': null }, { 'customFields.jobCardNo': '' }] }
+                ]
+            });
+        } else if (jobCardParam) {
             const jcRegex = new RegExp(escapeRegex(jobCardParam), 'i');
             filterConditions.push({
                 $or: [
@@ -1008,6 +1017,21 @@ const getOrders = async (req, res) => {
                     { 'customFields.Job Card No': jcRegex },
                     { 'customFields.Job Card Number': jcRegex },
                     { 'customFields.jobCardNo': jcRegex }
+                ]
+            });
+        }
+
+        // Client code filter
+        const clientCodeParam = String(req.query.clientCode || '').trim();
+        if (clientCodeParam) {
+            const ccRegex = new RegExp(escapeRegex(clientCodeParam), 'i');
+            filterConditions.push({
+                $or: [
+                    { clientCode: ccRegex },
+                    { 'customFields.Client Code': ccRegex },
+                    { 'customFields.clientCode': ccRegex },
+                    { 'customFields.Customer Code': ccRegex },
+                    { 'customFields.Party Code': ccRegex }
                 ]
             });
         }
@@ -1129,6 +1153,31 @@ const getOrders = async (req, res) => {
                                     0
                                 ]
                             }
+                        },
+                        jobCardNumbers: {
+                            $addToSet: {
+                                $let: {
+                                    vars: {
+                                        jc1: { $trim: { input: { $toString: { $ifNull: ['$jobCardNo', ''] } } } },
+                                        jc2: { $trim: { input: { $toString: { $ifNull: ['$customFields.Job Card No', ''] } } } },
+                                        jc3: { $trim: { input: { $toString: { $ifNull: ['$customFields.Job Card Number', ''] } } } },
+                                        jc4: { $trim: { input: { $toString: { $ifNull: ['$customFields.jobCardNo', ''] } } } }
+                                    },
+                                    in: {
+                                        $cond: [
+                                            { $ne: ['$$jc1', ''] },
+                                            '$$jc1',
+                                            {
+                                                $cond: [
+                                                    { $ne: ['$$jc2', ''] },
+                                                    '$$jc2',
+                                                    { $cond: [{ $ne: ['$$jc3', ''] }, '$$jc3', '$$jc4'] }
+                                                ]
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1165,6 +1214,10 @@ const getOrders = async (req, res) => {
                 paidRevenue: stats.paidRevenue || 0,
                 pendingOrders,
                 deliveredOrders: stats.delivered || 0,
+                jobCardNumbers: (stats.jobCardNumbers || [])
+                    .map(v => String(v || '').trim())
+                    .filter(Boolean)
+                    .sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })),
                 statusCounts: {
                     all: stats.all || 0,
                     processing: stats.processing || 0,
