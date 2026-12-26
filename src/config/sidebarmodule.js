@@ -63,6 +63,16 @@ const sidebarModules = [
         description: "Client appointments, reminder schedules, calls and interaction logs"
     },
     {
+        key: "parties",
+        name: "Parties",
+        route: "/parties",
+        parentKey: "crm-sales",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        actions: ["view", "create", "edit", "delete", "export"],
+        description: "View, add, edit and manage party and accountant contact details"
+    },
+    {
         key: "followups-client",
         name: "Client Follow-ups",
         route: "/followups",
