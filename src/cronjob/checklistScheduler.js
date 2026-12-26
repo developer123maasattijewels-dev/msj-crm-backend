@@ -31,9 +31,15 @@ const addDays = (dateKey, amount) => {
 
 const daysInMonth = (year, month) => new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
 
+const isHolidayDate = (dateKey) => {
+    const date = new Date(`${dateKey}T00:00:00.000Z`);
+    return date.getUTCDay() === 0;
+};
+
 const isScheduledOn = (checklist, dateKey) => {
     const startKey = getDateKey(checklist.plannedDate);
     if (!startKey || dateKey < startKey) return false;
+    if (checklist.skipChecklistOnHolidays && isHolidayDate(dateKey)) return false;
 
     const date = new Date(`${dateKey}T00:00:00.000Z`);
     const start = new Date(`${startKey}T00:00:00.000Z`);
@@ -152,7 +158,12 @@ const dispatchPendingDueNotifications = async (todayKey, now) => {
         const occDateKey = getDateKey(occ.dueDate);
         const checklist = checklistMap.get(String(occ.checklistId));
 
-        if (!checklist || checklist.isActive === false || occDateKey !== todayKey) {
+        if (
+            !checklist ||
+            checklist.isActive === false ||
+            occDateKey !== todayKey ||
+            (checklist.skipChecklistOnHolidays && isHolidayDate(occDateKey))
+        ) {
             staleIds.push(occ._id);
             continue;
         }
