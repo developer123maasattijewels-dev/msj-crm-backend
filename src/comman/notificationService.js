@@ -253,10 +253,11 @@ const notifyTicketEvent = async ({
         const targetDept = ticket.details?.targetDepartment || ticket.department || "";
         const hiringDept = ticket.details?.hiringDepartment || "";
 
-        const [assigneeUsers, requesterUsers, adminUsers, deptUsers] = await Promise.all([
+        const [assigneeUsers, requesterUsers, adminUsers, maintenanceUsers, deptUsers] = await Promise.all([
             findUsersByIdentifier(ticket.assignee),
             findUsersByIdentifier(ticket.requesterEmail || ticket.requester),
             findAdmins(),
+            findUsersByDepartment("Maintenance"),
             !ticket.assignee || /^unassigned$/i.test(ticket.assignee)
                 ? Promise.all([
                       findUsersByDepartment(targetDept),
@@ -282,34 +283,34 @@ const notifyTicketEvent = async ({
             title = `New Purchase Order: ${ticket.ticketNumber || ticket.details?.poNumber || ""}`.trim();
             message = `${ticket.requester || "A team member"} raised a Purchase Order (${ticket.subject || "PO"}).`;
             const purchaseUsers = await findUsersByDepartment("Purchase & Vendors");
-            recipients = deduplicateUsers([assigneeUsers, requesterUsers, deptUsers, purchaseUsers, adminUsers]);
+            recipients = deduplicateUsers([assigneeUsers, requesterUsers, deptUsers, purchaseUsers, maintenanceUsers, adminUsers]);
         } else if (eventType === "created") {
             type = "ticket_created";
             eyebrow = ticket.type === "demand" ? "DEMAND TICKET NOTIFICATION" : "TICKET NOTIFICATION";
             title = `New Ticket Generated: ${ticket.ticketNumber || ""} — ${ticket.subject || "Support Request"}`;
             message = `${ticket.requester || "A team member"} generated a ${ticket.priority || "Medium"} priority ticket for ${targetDept || ticket.department}.`;
-            recipients = deduplicateUsers([assigneeUsers, requesterUsers, deptUsers, adminUsers]);
+            recipients = deduplicateUsers([assigneeUsers, requesterUsers, deptUsers, maintenanceUsers, adminUsers]);
         } else if (eventType === "status_updated") {
             type = "ticket_updated";
             eyebrow = "TICKET STATUS UPDATE";
             title = `Ticket ${ticket.ticketNumber || ""} Updated to ${ticket.status}`;
             message = `${actorName || "Support Team"} updated ticket "${ticket.subject || ticket.ticketNumber}"${oldStatus ? ` from "${oldStatus}"` : ""} to "${ticket.status}".`;
-            recipients = filterOutActor(deduplicateUsers([requesterUsers, assigneeUsers, adminUsers]), actorName);
+            recipients = filterOutActor(deduplicateUsers([requesterUsers, assigneeUsers, maintenanceUsers, adminUsers]), actorName);
             if (!recipients.length) {
-                recipients = deduplicateUsers([requesterUsers, assigneeUsers]);
+                recipients = deduplicateUsers([requesterUsers, assigneeUsers, maintenanceUsers]);
             }
         } else if (eventType === "reply") {
             type = "ticket_reply";
             eyebrow = "TICKET REPLY";
             title = `New Reply on Ticket ${ticket.ticketNumber || ""}`;
             message = `${actorName || "Team Member"} posted a reply on "${ticket.subject || ticket.ticketNumber}":\n\n"${noteText}"`;
-            recipients = filterOutActor(deduplicateUsers([requesterUsers, assigneeUsers]), actorName);
+            recipients = filterOutActor(deduplicateUsers([requesterUsers, assigneeUsers, maintenanceUsers]), actorName);
         } else if (eventType === "assigned") {
             type = "ticket_assigned";
             eyebrow = "TICKET ASSIGNMENT";
             title = `Ticket Assigned: ${ticket.ticketNumber || ""} — ${ticket.subject || ""}`;
             message = `Ticket "${ticket.subject || ticket.ticketNumber}" has been assigned to ${ticket.assignee}.`;
-            recipients = deduplicateUsers([assigneeUsers, requesterUsers]);
+            recipients = deduplicateUsers([assigneeUsers, requesterUsers, maintenanceUsers]);
         }
 
         const items =
@@ -336,7 +337,8 @@ const notifyTicketEvent = async ({
 
         return dispatchNotifications({
             recipients,
-            extraEmails: eventType === "created" || eventType === "po_created" ? extraEmails : [],
+            // Always email the requester on create, status/approval updates, replies, and assignments.
+            extraEmails,
             title,
             message,
             type,

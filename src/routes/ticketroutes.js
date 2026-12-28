@@ -18,9 +18,23 @@ const requireModuleAccess = require('../middleware/requireModuleAccess');
 // Public endpoint for standalone ticket submission link (no CRM login required)
 router.post(
   '/public/create',
-  (req, _res, next) => {
+  (req, res, next) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const requesterEmail =
+      typeof body.requesterEmail === 'string'
+        ? body.requesterEmail.trim().toLowerCase()
+        : '';
+
+    if (!requesterEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(requesterEmail)) {
+      return res.status(400).json({
+        success: false,
+        message: 'A valid email address is required so we can send ticket updates.',
+      });
+    }
+
     req.body = {
-      ...(req.body && typeof req.body === 'object' ? req.body : {}),
+      ...body,
+      requesterEmail,
       status: 'Open',
       quotations: [],
       approvalBy: '',
