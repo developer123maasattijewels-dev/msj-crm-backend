@@ -110,12 +110,19 @@ const createTicket = async (req, res) => {
       rawDetails.images = uploaded.images;
     }
 
+    const resolvedRequesterEmail = (
+      (typeof requesterEmail === 'string' && requesterEmail.trim()) ||
+      req.authUser?.email ||
+      req.user?.email ||
+      ''
+    ).trim().toLowerCase();
+
     const ticket = await Tickets.create({
       ticketNumber: finalTicketNumber,
       type: safeType,
       subject: computedSubject,
       requester: requester.trim(),
-      requesterEmail: typeof requesterEmail === 'string' ? requesterEmail.trim().toLowerCase() : '',
+      requesterEmail: resolvedRequesterEmail,
       department: department.trim(),
       category: (category || rawDetails?.category || '').trim(),
       priority: priority || 'Medium',
@@ -621,12 +628,19 @@ const createDemandTicket = async (req, res) => {
       ? (await uploadTicketImagesToCloudinary(rawImages, 'msj-crm/tickets')).images
       : [];
 
+    const resolvedRequesterEmail = (
+      (typeof requesterEmail === 'string' && requesterEmail.trim()) ||
+      req.authUser?.email ||
+      req.user?.email ||
+      ''
+    ).trim().toLowerCase();
+
     const ticket = await Tickets.create({
       ticketNumber,
       type: isPO ? 'po' : 'demand',
       subject: req.body.subject || subject,
       requester: requester.trim(),
-      requesterEmail: typeof requesterEmail === 'string' ? requesterEmail.trim().toLowerCase() : '',
+      requesterEmail: resolvedRequesterEmail,
       department: department.trim(),
       category: isPO ? 'Purchase Order' : 'Demand Ticket',
       priority,
