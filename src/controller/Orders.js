@@ -2336,6 +2336,65 @@ const exportOrdersExcel = async (req, res) => {
             cell.alignment = { vertical: 'middle', horizontal: 'center' };
         });
 
+        const imageBufferCache = new Map();
+        const MAX_REMOTE_IMAGE_BYTES = 5 * 1024 * 1024;
+
+        const resolveBackendImage = async (imgSource) => {
+            if (!imgSource || typeof imgSource !== 'string') return null;
+            const trimmed = imgSource.trim();
+            if (!trimmed) return null;
+            if (imageBufferCache.has(trimmed)) return imageBufferCache.get(trimmed);
+
+            let result = null;
+            if (trimmed.startsWith('data:image/')) {
+                const matches = trimmed.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
+                if (matches) {
+                    let ext = matches[1].toLowerCase();
+                    if (ext === 'jpg') ext = 'jpeg';
+                    if (['png', 'jpeg', 'gif'].includes(ext)) {
+                        result = { buffer: Buffer.from(matches[2], 'base64'), extension: ext };
+                    }
+                }
+            } else if (/^https?:\/\//i.test(trimmed)) {
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 10000);
+                try {
+                    // For Cloudinary URLs, request a compact JPG thumbnail so export stays fast & light.
+                    let fetchUrl = trimmed;
+                    if (/res\.cloudinary\.com\/[^/]+\/image\/upload\//i.test(trimmed) && !/\/upload\/[^/]*(f_|w_)/i.test(trimmed)) {
+                        fetchUrl = trimmed.replace('/image/upload/', '/image/upload/f_jpg,q_75,w_220,c_limit/');
+                    }
+                    const response = await fetch(fetchUrl, { signal: controller.signal });
+                    if (response.ok) {
+                        const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+                        const contentLength = Number(response.headers.get('content-length') || 0);
+                        if (contentType.startsWith('image/') && (!contentLength || contentLength <= MAX_REMOTE_IMAGE_BYTES)) {
+                            const arrayBuf = await response.arrayBuffer();
+                            if (arrayBuf.byteLength > 0 && arrayBuf.byteLength <= MAX_REMOTE_IMAGE_BYTES) {
+                                let ext = 'png';
+                                if (contentType.includes('jpeg') || contentType.includes('jpg')) ext = 'jpeg';
+                                else if (contentType.includes('gif')) ext = 'gif';
+                                else if (contentType.includes('png')) ext = 'png';
+                                result = { buffer: Buffer.from(arrayBuf), extension: ext };
+                            }
+                        }
+                    }
+                } finally {
+                    clearTimeout(timer);
+                }
+            } else if (trimmed.startsWith('/uploads/') || trimmed.startsWith('uploads/')) {
+                const localPath = path.join(__dirname, '..', '..', 'public', trimmed.replace(/^\/?/, ''));
+                if (fs.existsSync(localPath)) {
+                    const extRaw = path.extname(localPath).replace('.', '').toLowerCase();
+                    const ext = extRaw === 'jpg' ? 'jpeg' : (['png', 'jpeg', 'gif'].includes(extRaw) ? extRaw : 'png');
+                    result = { buffer: fs.readFileSync(localPath), extension: ext };
+                }
+            }
+
+            imageBufferCache.set(trimmed, result);
+            return result;
+        };
+
         for (let i = 0; i < orders.length; i++) {
             const o = orders[i];
             const rowIndex = i + 1;
@@ -2362,39 +2421,28 @@ const exportOrdersExcel = async (req, res) => {
             if (currentImages.length > 0) {
                 row.height = 65; // Make cell tall enough to display all images clearly
 
-                for (let imgIdx = 0; imgIdx < currentImages.length; imgIdx++) {
-                    const imgSource = currentImages[imgIdx];
+                const resolvedImages = await Promise.all(
+                    currentImages.map((imgSource, imgIdx) =>
+                        resolveBackendImage(imgSource).catch((imgErr) => {
+                            console.error(`[Orders] Export image ${imgIdx + 1} fetch error:`, imgErr.message || imgErr);
+                            return null;
+                        })
+                    )
+                );
+
+                for (let imgIdx = 0; imgIdx < resolvedImages.length; imgIdx++) {
+                    const resolved = resolvedImages[imgIdx];
+                    if (!resolved?.buffer) continue;
                     try {
-                        let imgBuffer = null;
-                        let extension = 'png';
-
-                        if (imgSource.startsWith('data:image/')) {
-                            const matches = imgSource.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
-                            if (matches) {
-                                extension = matches[1].toLowerCase();
-                                if (extension === 'jpg') extension = 'jpeg';
-                                imgBuffer = Buffer.from(matches[2], 'base64');
-                            }
-                        } else if (imgSource.startsWith('/uploads/') || imgSource.startsWith('uploads/')) {
-                            const localPath = path.join(__dirname, '..', '..', 'public', imgSource.replace(/^\/?/, ''));
-                            if (fs.existsSync(localPath)) {
-                                imgBuffer = fs.readFileSync(localPath);
-                                const ext = path.extname(localPath).replace('.', '').toLowerCase();
-                                if (ext) extension = ext === 'jpg' ? 'jpeg' : ext;
-                            }
-                        }
-
-                        if (imgBuffer) {
-                            const imgId = workbook.addImage({
-                                buffer: imgBuffer,
-                                extension: extension === 'jpg' ? 'jpeg' : extension
-                            });
-                            worksheet.addImage(imgId, {
-                                tl: { col: imageColIndex + imgIdx, row: rowIndex },
-                                ext: { width: 55, height: 55 },
-                                editAs: 'oneCell'
-                            });
-                        }
+                        const imgId = workbook.addImage({
+                            buffer: resolved.buffer,
+                            extension: resolved.extension
+                        });
+                        worksheet.addImage(imgId, {
+                            tl: { col: imageColIndex + imgIdx, row: rowIndex },
+                            ext: { width: 55, height: 55 },
+                            editAs: 'oneCell'
+                        });
                     } catch (imgErr) {
                         console.error(`[Orders] Export image ${imgIdx + 1} embed error:`, imgErr);
                     }
