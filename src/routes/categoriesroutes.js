@@ -4,6 +4,9 @@ const authenticateUser = require('../middleware/authenticateUser');
 const requireModuleAccess = require('../middleware/requireModuleAccess');
 const router = express.Router();
 
+// Public read-only categories for standalone ticket link suggestions
+router.get('/public/get', getCategories);
+
 router.use(authenticateUser);
 
 router.post('/add', requireModuleAccess('categories', 'create'), addCategories);
