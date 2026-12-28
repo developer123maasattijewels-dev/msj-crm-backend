@@ -142,8 +142,8 @@ const checkTaskReminders = async () => {
 let isReminderJobRunning = false;
 
 const startTaskReminderCron = () => {
-    // Run every 5 minutes (5-field cron) instead of every 5 seconds
-    cron.schedule("*/5 * * * *", async () => {
+    // Run every 1 minute so reminders and overdue notifications fire on time.
+    cron.schedule("* * * * *", async () => {
         if (isReminderJobRunning) return;
         isReminderJobRunning = true;
         try {
@@ -153,7 +153,7 @@ const startTaskReminderCron = () => {
         }
     });
 
-    console.log("Task reminder cron started (every 5 minutes).");
+    console.log("Task reminder cron started (every 1 minute).");
 };
 
 module.exports = {

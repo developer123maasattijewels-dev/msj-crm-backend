@@ -107,6 +107,9 @@ const createTransporter = (email, appPassword) => {
         pool: true,
         maxConnections: 3,
         maxMessages: 100,
+        connectionTimeout: 15000,
+        greetingTimeout: 15000,
+        socketTimeout: 20000,
         auth: {
             user: email,
             pass: appPassword

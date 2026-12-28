@@ -91,7 +91,38 @@ const makeDueAt = (dateKey, time) => {
     return new Date(Date.UTC(year, month - 1, day, hours, minutes) - 330 * 60000);
 };
 
-const generateOccurrence = async (checklist, dateKey, todayKey, now) => {
+const sendDueNotificationAsync = (checklist, task, label) => {
+    const scheduledTime = checklist.reminderStartingTime || task?.dueTime || "09:00";
+    const startedAt = getIstParts(new Date());
+    const dispatchedAtLabel = startedAt
+        ? `${String(startedAt.hour).padStart(2, "0")}:${String(startedAt.minute).padStart(2, "0")}:${String(startedAt.second).padStart(2, "0")} IST`
+        : new Date().toISOString();
+
+    return notifyChecklistEvent({
+        checklist,
+        eventType: "due",
+        task
+    }).then((notifyResult) => {
+        if (notifyResult?.email?.skipped) {
+            console.warn(`Checklist due email skipped for ${label} (scheduled ${scheduledTime}, at ${dispatchedAtLabel}): ${notifyResult.email.reason}`);
+        } else if (notifyResult?.email?.failed > 0) {
+            console.error(`Checklist due email failed for ${label} (scheduled ${scheduledTime}, at ${dispatchedAtLabel}):`, notifyResult.email.errors);
+        } else {
+            console.log(`Checklist due email sent for ${label} (scheduled ${scheduledTime}, dispatched ${dispatchedAtLabel}).`);
+        }
+    }).catch((error) => {
+        console.error(`Checklist due notification error for ${label}:`, error);
+    });
+};
+
+const runInBatches = async (items, batchSize, handler) => {
+    for (let i = 0; i < items.length; i += batchSize) {
+        const batch = items.slice(i, i + batchSize);
+        await Promise.allSettled(batch.map(handler));
+    }
+};
+
+const generateOccurrence = async (checklist, dateKey, todayKey, now, notificationQueue) => {
     const occurrenceKey = `${checklist._id}:${dateKey}`;
     const dueAt = makeDueAt(dateKey, checklist.reminderStartingTime);
     const isToday = dateKey === todayKey;
@@ -124,15 +155,10 @@ const generateOccurrence = async (checklist, dateKey, todayKey, now) => {
         });
         console.log(`Recurring checklist task created: ${occurrenceKey}`);
         if (shouldNotifyNow) {
-            const notifyResult = await notifyChecklistEvent({
-                checklist,
-                eventType: "due",
-                task: createdTask
-            });
-            if (notifyResult?.email?.skipped) {
-                console.warn(`Checklist due email skipped for ${occurrenceKey}: ${notifyResult.email.reason}`);
-            } else if (notifyResult?.email?.failed > 0) {
-                console.error(`Checklist due email failed for ${occurrenceKey}:`, notifyResult.email.errors);
+            if (Array.isArray(notificationQueue)) {
+                notificationQueue.push({ checklist, task: createdTask, label: occurrenceKey });
+            } else {
+                sendDueNotificationAsync(checklist, createdTask, occurrenceKey);
             }
         }
     } catch (error) {
@@ -153,6 +179,7 @@ const dispatchPendingDueNotifications = async (todayKey, now) => {
     const checklists = await Checklists.find({ _id: { $in: checklistIds } }).lean();
     const checklistMap = new Map(checklists.map(item => [String(item._id), item]));
     const staleIds = [];
+    const readyToSend = [];
 
     for (const occ of pendingOccurrences) {
         const occDateKey = getDateKey(occ.dueDate);
@@ -180,20 +207,7 @@ const dispatchPendingDueNotifications = async (todayKey, now) => {
 
         if (!claimed) continue;
 
-        try {
-            const notifyResult = await notifyChecklistEvent({
-                checklist,
-                eventType: "due",
-                task: claimed
-            });
-            if (notifyResult?.email?.skipped) {
-                console.warn(`Deferred checklist due email skipped for ${occ._id}: ${notifyResult.email.reason}`);
-            } else if (notifyResult?.email?.failed > 0) {
-                console.error(`Deferred checklist due email failed for ${occ._id}:`, notifyResult.email.errors);
-            }
-        } catch (error) {
-            console.error(`Deferred checklist notification failed for ${occ._id}:`, error);
-        }
+        readyToSend.push({ checklist, task: claimed, label: String(occ._id) });
     }
 
     if (staleIds.length) {
@@ -202,9 +216,18 @@ const dispatchPendingDueNotifications = async (todayKey, now) => {
             { $set: { dueNotificationPending: false } }
         );
     }
+
+    if (readyToSend.length) {
+        // Dispatch in parallel batches without blocking the occurrence scheduler loop.
+        runInBatches(readyToSend, 5, ({ checklist, task, label }) =>
+            sendDueNotificationAsync(checklist, task, label)
+        ).catch((error) => {
+            console.error("Deferred checklist notification batch failed:", error);
+        });
+    }
 };
 
-const processChecklist = async (checklist, todayKey, now) => {
+const processChecklist = async (checklist, todayKey, now, notificationQueue) => {
     const startKey = getDateKey(checklist.plannedDate);
     const lastProcessedKey = getDateKey(checklist.lastProcessedDate);
     let dateKey = lastProcessedKey ? addDays(lastProcessedKey, 1) : todayKey;
@@ -212,7 +235,7 @@ const processChecklist = async (checklist, todayKey, now) => {
 
     while (dateKey <= todayKey) {
         if (isScheduledOn(checklist, dateKey)) {
-            await generateOccurrence(checklist, dateKey, todayKey, now);
+            await generateOccurrence(checklist, dateKey, todayKey, now, notificationQueue);
         }
         dateKey = addDays(dateKey, 1);
     }
@@ -225,11 +248,32 @@ const processChecklist = async (checklist, todayKey, now) => {
     }
 };
 
-let isSchedulerRunning = false;
+let isOccurrenceJobRunning = false;
+let isDispatchJobRunning = false;
+let exactMinuteTimer = null;
+
+const runPendingDispatchOnly = async () => {
+    if (isDispatchJobRunning) return;
+    isDispatchJobRunning = true;
+    try {
+        const now = new Date();
+        if (!isWithinWorkingHours(now)) return;
+        const todayKey = getTodayKey();
+        await dispatchPendingDueNotifications(todayKey, now);
+    } catch (error) {
+        console.error("Deferred checklist notification dispatch failed:", error);
+    } finally {
+        isDispatchJobRunning = false;
+    }
+};
 
 const generateDueChecklistTasks = async () => {
-    if (isSchedulerRunning) return;
-    isSchedulerRunning = true;
+    // Always fire due notifications immediately without waiting for checklist scanning.
+    runPendingDispatchOnly();
+
+    if (isOccurrenceJobRunning) return;
+    isOccurrenceJobRunning = true;
+    const notificationQueue = [];
     try {
         const now = new Date();
         const todayKey = getTodayKey();
@@ -242,30 +286,49 @@ const generateDueChecklistTasks = async () => {
 
         for (const checklist of checklists) {
             try {
-                await processChecklist(checklist, todayKey, now);
+                await processChecklist(checklist, todayKey, now, notificationQueue);
             } catch (error) {
                 console.error(`Recurring checklist scheduler failed for ${checklist._id}:`, error);
             }
         }
 
-        if (isWithinWorkingHours(now)) {
-            try {
-                await dispatchPendingDueNotifications(todayKey, now);
-            } catch (error) {
-                console.error("Deferred checklist notification dispatch failed:", error);
-            }
+        if (notificationQueue.length) {
+            runInBatches(notificationQueue, 5, ({ checklist, task, label }) =>
+                sendDueNotificationAsync(checklist, task, label)
+            ).catch((error) => {
+                console.error("Checklist due notification batch failed:", error);
+            });
         }
     } finally {
-        isSchedulerRunning = false;
+        isOccurrenceJobRunning = false;
+    }
+};
+
+const scheduleExactMinuteTick = () => {
+    if (exactMinuteTimer) clearTimeout(exactMinuteTimer);
+    const now = Date.now();
+    // Aim for 150ms past the next exact minute boundary so HH:MM checks never fire 10ms early.
+    const delayMs = 60000 - (now % 60000) + 150;
+    exactMinuteTimer = setTimeout(() => {
+        generateDueChecklistTasks().catch(error => {
+            console.error("Checklist exact-minute tick failed:", error);
+        });
+        scheduleExactMinuteTick();
+    }, delayMs);
+    if (typeof exactMinuteTimer.unref === "function") {
+        exactMinuteTimer.unref();
     }
 };
 
 const startChecklistScheduler = () => {
+    // Primary exact-minute aligned timer for on-the-dot HH:MM delivery.
+    scheduleExactMinuteTick();
+    // Safety-net cron in case the timer is ever interrupted.
     cron.schedule("* * * * *", generateDueChecklistTasks, { timezone });
     generateDueChecklistTasks().catch(error => {
         console.error("Checklist scheduler startup run failed:", error);
     });
-    console.log("Checklist scheduler started (every 1 minute).");
+    console.log("Checklist scheduler started (exact-minute aligned, every 1 minute).");
 };
 
 module.exports = {
