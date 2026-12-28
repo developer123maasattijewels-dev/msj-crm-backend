@@ -2186,7 +2186,7 @@ const exportOrdersExcel = async (req, res) => {
 
         query = mergeQuery(mergeQuery(query, ACTIVE_FILTER), visibilityQuery);
 
-        const orders = await Order.find(query).sort({ createdAt: -1 });
+        const orders = await Order.find(query).sort({ createdAt: -1 }).lean();
 
         const workbook = new ExcelJS.Workbook();
         workbook.creator = 'MSJ Jewels CRM';
