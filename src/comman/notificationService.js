@@ -15,7 +15,7 @@ const DEPT_SYNONYM_GROUPS = [
     ["quality", "qc", "control", "inspector"],
     ["dispatch", "logistics", "courier"],
     ["sales", "crm", "telecaller"],
-    ["maintenance", "assets", "repair", "repairs"],
+    ["maintenance", "maintainance", "maintainence", "maint", "assets", "repair", "repairs"],
     ["pc"]
 ];
 
@@ -335,6 +335,7 @@ const notifyTicketEvent = async ({
             ...(ticket.description ? [{ label: "Description", value: ticket.description }] : [])
         ];
 
+        console.log(`[NotificationService] Ticket ${eventType} (${ticket.ticketNumber || ticket._id}) -> in-app users: ${recipients.length}, requesterEmail: ${extraEmails.join(", ") || "none"}`);
         return dispatchNotifications({
             recipients,
             // Always email the requester on create, status/approval updates, replies, and assignments.
