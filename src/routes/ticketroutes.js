@@ -14,6 +14,23 @@ const {
 const router = express.Router();
 const authenticateUser = require('../middleware/authenticateUser');
 const requireModuleAccess = require('../middleware/requireModuleAccess');
+
+// Public endpoint for standalone ticket submission link (no CRM login required)
+router.post(
+  '/public/create',
+  (req, _res, next) => {
+    req.body = {
+      ...(req.body && typeof req.body === 'object' ? req.body : {}),
+      status: 'Open',
+      quotations: [],
+      approvalBy: '',
+      assignee: 'Unassigned',
+    };
+    next();
+  },
+  createTicket
+);
+
 router.use(authenticateUser);
 
 // Create Ticket
