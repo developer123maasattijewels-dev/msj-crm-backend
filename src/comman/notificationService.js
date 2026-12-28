@@ -318,6 +318,30 @@ const notifyTicketEvent = async ({
             ticket.details?.storeItems ||
             [];
 
+        const d = ticket.details || {};
+        const typeSpecificDetails = [];
+        if (ticket.type === "hiring") {
+            if (d.designation) typeSpecificDetails.push({ label: "Designation / Role", value: d.designation });
+            if (d.hiringDepartment) typeSpecificDetails.push({ label: "Hiring Department", value: d.hiringDepartment });
+            if (d.vacancies) typeSpecificDetails.push({ label: "Number of Vacancies", value: String(d.vacancies) });
+            if (d.experience) typeSpecificDetails.push({ label: "Experience Required", value: d.experience });
+            if (d.employmentType) typeSpecificDetails.push({ label: "Employment Type", value: d.employmentType });
+            if (d.jobDescription) typeSpecificDetails.push({ label: "Job Description", value: d.jobDescription });
+        } else if (ticket.type === "help") {
+            if (d.helpSubject || d.helpNeeded) typeSpecificDetails.push({ label: "Help Needed", value: d.helpSubject || d.helpNeeded });
+            if (d.helpRequiredFrom || d.helpFrom) typeSpecificDetails.push({ label: "Assistance From", value: d.helpRequiredFrom || d.helpFrom });
+        } else if (ticket.type === "maintenance") {
+            if (d.assetName) typeSpecificDetails.push({ label: "Machine / Asset", value: d.assetName });
+            if (d.assetNumber) typeSpecificDetails.push({ label: "Asset Code / Serial No.", value: d.assetNumber });
+            if (d.maintenanceLocation) typeSpecificDetails.push({ label: "Workshop Location", value: d.maintenanceLocation });
+        } else if (ticket.type === "internalStoreIssue") {
+            if (d.storePurpose) typeSpecificDetails.push({ label: "Requisition Purpose", value: d.storePurpose });
+        } else if (ticket.type === "Inward") {
+            if (d.inwardRemarks) typeSpecificDetails.push({ label: "Remarks", value: d.inwardRemarks });
+        } else if (ticket.type === "outward") {
+            if (d.outwardRemarks) typeSpecificDetails.push({ label: "Remarks", value: d.outwardRemarks });
+        }
+
         const details = [
             { label: "Ticket Number", value: ticket.ticketNumber || String(ticket._id || "") },
             { label: "Type", value: String(ticket.type || "help").toUpperCase() },
@@ -325,13 +349,16 @@ const notifyTicketEvent = async ({
             { label: "Priority", value: ticket.priority || "Medium" },
             { label: "Status", value: ticket.status || "Open" },
             { label: "Requester", value: ticket.requester || "-" },
+            ...(ticket.requesterEmail ? [{ label: "Requester Email", value: ticket.requesterEmail }] : []),
             { label: "From Department", value: ticket.department || "-" },
             { label: "Target Department", value: targetDept || "-" },
+            ...(ticket.category ? [{ label: "Category", value: ticket.category }] : []),
             { label: "Assigned To", value: ticket.assignee || "Unassigned" },
             { label: "Required Date", value: formatDateValue(ticket.requiredDate) },
-            ...(ticket.details?.poNumber ? [{ label: "PO Reference", value: ticket.details.poNumber }] : []),
-            ...(ticket.details?.vendorName ? [{ label: "Vendor", value: ticket.details.vendorName }] : []),
-            ...(ticket.details?.grandTotal ? [{ label: "Estimated Total", value: `₹ ${ticket.details.grandTotal}` }] : []),
+            ...typeSpecificDetails,
+            ...(d.poNumber ? [{ label: "PO Reference", value: d.poNumber }] : []),
+            ...(d.vendorName ? [{ label: "Vendor", value: d.vendorName }] : []),
+            ...(d.grandTotal ? [{ label: "Estimated Total", value: `₹ ${d.grandTotal}` }] : []),
             ...(ticket.description ? [{ label: "Description", value: ticket.description }] : [])
         ];
 
