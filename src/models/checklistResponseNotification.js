@@ -38,4 +38,10 @@ const checklistResponseNotificationSchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
+// Auto-delete checklist response notifications after 15 days to save storage.
+checklistResponseNotificationSchema.index(
+    { createdAt: 1 },
+    { expireAfterSeconds: 15 * 24 * 60 * 60 }
+);
+
 module.exports = mongoose.model("ChecklistResponseNotification", checklistResponseNotificationSchema);

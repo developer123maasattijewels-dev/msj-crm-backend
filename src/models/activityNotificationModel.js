@@ -73,6 +73,12 @@ const activityNotificationSchema = new mongoose.Schema(
     }
 );
 
+// Auto-delete activity notifications after 15 days to save storage.
+activityNotificationSchema.index(
+    { createdAt: 1 },
+    { expireAfterSeconds: 15 * 24 * 60 * 60 }
+);
+
 const ActivityNotification = mongoose.models.ActivityNotification ||
     mongoose.model('ActivityNotification', activityNotificationSchema);
 

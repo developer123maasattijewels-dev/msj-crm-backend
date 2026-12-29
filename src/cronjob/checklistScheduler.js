@@ -91,28 +91,41 @@ const makeDueAt = (dateKey, time) => {
     return new Date(Date.UTC(year, month - 1, day, hours, minutes) - 330 * 60000);
 };
 
-const sendDueNotificationAsync = (checklist, task, label) => {
+const sendDueNotificationAsync = async (checklist, task, label) => {
     const scheduledTime = checklist.reminderStartingTime || task?.dueTime || "09:00";
     const startedAt = getIstParts(new Date());
     const dispatchedAtLabel = startedAt
         ? `${String(startedAt.hour).padStart(2, "0")}:${String(startedAt.minute).padStart(2, "0")}:${String(startedAt.second).padStart(2, "0")} IST`
         : new Date().toISOString();
 
-    return notifyChecklistEvent({
-        checklist,
-        eventType: "due",
-        task
-    }).then((notifyResult) => {
+    try {
+        const notifyResult = await notifyChecklistEvent({
+            checklist,
+            eventType: "due",
+            task
+        });
         if (notifyResult?.email?.skipped) {
             console.warn(`Checklist due email skipped for ${label} (scheduled ${scheduledTime}, at ${dispatchedAtLabel}): ${notifyResult.email.reason}`);
         } else if (notifyResult?.email?.failed > 0) {
             console.error(`Checklist due email failed for ${label} (scheduled ${scheduledTime}, at ${dispatchedAtLabel}):`, notifyResult.email.errors);
+            if (task?._id) {
+                await ChecklistOccurrence.updateOne(
+                    { _id: task._id },
+                    { $set: { dueNotificationPending: true, dueNotificationSentAt: null } }
+                ).catch(() => {});
+            }
         } else {
             console.log(`Checklist due email sent for ${label} (scheduled ${scheduledTime}, dispatched ${dispatchedAtLabel}).`);
         }
-    }).catch((error) => {
+    } catch (error) {
         console.error(`Checklist due notification error for ${label}:`, error);
-    });
+        if (task?._id) {
+            await ChecklistOccurrence.updateOne(
+                { _id: task._id },
+                { $set: { dueNotificationPending: true, dueNotificationSentAt: null } }
+            ).catch(() => {});
+        }
+    }
 };
 
 const runInBatches = async (items, batchSize, handler) => {
@@ -130,7 +143,10 @@ const generateOccurrence = async (checklist, dateKey, todayKey, now, notificatio
     const withinWindow = Boolean(nowParts) && isWithinWorkingHours(now);
     const reachedTime = hasReachedConfiguredTime(checklist.reminderStartingTime, now);
     const shouldNotifyNow = isToday && withinWindow && reachedTime;
-    const deferNotification = isToday && !shouldNotifyNow && Boolean(nowParts) && nowParts.totalMinutes <= WORKING_END_MINUTES;
+    const deferNotification = isToday && !shouldNotifyNow;
+
+    const reminderDays = Number(checklist.setReminderBeforeDays ?? checklist.remindBeforeDays ?? 0);
+    const reminderMinutesBefore = checklist.setReminder && reminderDays === 0 ? 0 : null;
 
     try {
         const createdTask = await ChecklistOccurrence.create({
@@ -145,7 +161,7 @@ const generateOccurrence = async (checklist, dateKey, todayKey, now, notificatio
             dueDate: new Date(`${dateKey}T00:00:00.000Z`),
             dueAt,
             dueTime: checklist.reminderStartingTime || "09:00",
-            reminderMinutesBefore: null,
+            reminderMinutesBefore,
             priority: checklist.priority,
             status: "Pending",
             checklistId: checklist._id,

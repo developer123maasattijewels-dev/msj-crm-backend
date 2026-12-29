@@ -497,8 +497,9 @@ const submitChecklistResponse = async (req, res) => {
                     eventType: normalizedStatus === "Completed" ? "completed" : "response",
                     actorName: submittedBy || "",
                     responseEntry: responsePayload,
+                    task: linkedTask,
                     customRecipients: recipients,
-                    createInApp: true,
+                    createInApp: false,
                     senderUserId: req.body.senderUserId
                 });
             } catch (error) {
@@ -1248,15 +1249,26 @@ const importChecklistsExcel = async (req, res) => {
         // Import valid rows
         if (imported.length) {
             const insertedDocs = await Checklists.insertMany(imported, { ordered: true });
-            Promise.allSettled(
-                insertedDocs.map(doc =>
-                    notifyChecklistEvent({
-                        checklist: doc,
-                        eventType: "created",
-                        senderUserId: req.body?.senderUserId
-                    })
-                )
-            ).catch(err => console.error("Imported checklist notifications error:", err));
+            const insertedIds = insertedDocs.map(doc => doc._id);
+            setImmediate(async () => {
+                try {
+                    const populatedDocs = await populatePeople(Checklists.find({ _id: { $in: insertedIds } }));
+                    const results = await Promise.allSettled(
+                        populatedDocs.map(doc =>
+                            notifyChecklistEvent({
+                                checklist: doc,
+                                eventType: "created",
+                                senderUserId: req.body?.senderUserId
+                            })
+                        )
+                    );
+                    results
+                        .filter(result => result.status === "rejected")
+                        .forEach(result => console.error("Imported checklist notification error:", result.reason));
+                } catch (err) {
+                    console.error("Imported checklist notifications error:", err);
+                }
+            });
         }
 
         return res.status(200).json({

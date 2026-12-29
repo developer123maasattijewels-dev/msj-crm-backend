@@ -447,7 +447,10 @@ const notifyChecklistEvent = async ({
                     ? [task.assignedTo?._id || task.assignedTo]
                     : [])
             ].filter(Boolean);
-            recipients = await findUsersByIds(ids);
+            const resolvedUsers = await findUsersByIds(ids);
+            recipients = Array.isArray(customRecipients) && customRecipients.length
+                ? deduplicateUsers([resolvedUsers, customRecipients])
+                : resolvedUsers;
             type = "task_completed";
             eyebrow = "CHECKLIST COMPLETED";
             title = `Checklist Task Completed: ${task?.title || checklist.taskName}`;

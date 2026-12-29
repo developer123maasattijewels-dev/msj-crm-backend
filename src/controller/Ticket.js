@@ -481,26 +481,27 @@ const updateTicket = async (req, res) => {
       { new: true, runValidators: true }
     );
 
-    let notification = null;
+    const notifications = [];
     if (
       updateData.assignee !== undefined &&
       updateData.assignee !== existingTicket.assignee &&
       updateData.assignee &&
       !/^unassigned$/i.test(updateData.assignee)
     ) {
-      notification = {
+      notifications.push({
         eventType: 'assigned',
         actorName: req.body.updatedBy || 'Admin',
-      };
-    } else if (
+      });
+    }
+    if (
       updateData.status !== undefined &&
       updateData.status !== existingTicket.status
     ) {
-      notification = {
+      notifications.push({
         eventType: 'status_updated',
         actorName: req.body.updatedBy || 'Admin',
         oldStatus: existingTicket.status,
-      };
+      });
     }
 
     res.status(200).json({
@@ -508,13 +509,17 @@ const updateTicket = async (req, res) => {
       message: 'Ticket updated successfully.',
       ticket: updatedTicket,
     });
-    if (notification) {
+    if (notifications.length) {
       setImmediate(() => {
-        notifyTicketEvent({
-          ticket: updatedTicket,
-          ...notification,
-          senderUserId: req.body.senderUserId,
-        }).catch(error => console.error('Ticket update notification error:', error));
+        Promise.allSettled(
+          notifications.map((n) =>
+            notifyTicketEvent({
+              ticket: updatedTicket,
+              ...n,
+              senderUserId: req.body.senderUserId,
+            })
+          )
+        ).catch((error) => console.error('Ticket update notification error:', error));
       });
     }
   } catch (error) {
@@ -780,7 +785,7 @@ const importTicketsFromExcel = async (req, res) => {
       }
     }
 
-    return res.status(201).json({
+    res.status(201).json({
       success: true,
       message: `Imported ${createdTickets.length} ticket(s)${errors.length ? ` (${errors.length} skipped)` : ''}.`,
       importedCount: createdTickets.length,
@@ -788,6 +793,20 @@ const importTicketsFromExcel = async (req, res) => {
       tickets: createdTickets,
       errors,
     });
+    if (createdTickets.length) {
+      setImmediate(() => {
+        Promise.allSettled(
+          createdTickets.map((ticket) =>
+            notifyTicketEvent({
+              ticket,
+              eventType: ticket.type === 'po' ? 'po_created' : 'created',
+              senderUserId: req.body?.senderUserId,
+            })
+          )
+        ).catch((error) => console.error('Imported ticket notifications error:', error));
+      });
+    }
+    return;
   } catch (error) {
     console.error('Import Tickets Error:', error);
     return res.status(500).json({

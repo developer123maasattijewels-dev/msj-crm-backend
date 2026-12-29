@@ -44,5 +44,11 @@ notificationSchema.index(
     { unique: true }
 );
 
+// Auto-delete notifications after 15 days to keep MongoDB storage small.
+notificationSchema.index(
+    { createdAt: 1 },
+    { expireAfterSeconds: 15 * 24 * 60 * 60 }
+);
+
 const notification = mongoose.model("Notification", notificationSchema);
 module.exports = notification
