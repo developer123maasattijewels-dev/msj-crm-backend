@@ -1416,6 +1416,19 @@ const updateOrder = async (req, res) => {
             ]);
 
         if (incomingJobCardNo) {
+            if (normalizeStr(incomingJobCardNo) !== normalizeStr(prevJobCard)) {
+                const duplicateOrder = await findDuplicateJobCardOrder(incomingJobCardNo, existingOrder._id);
+                if (duplicateOrder) {
+                    const dupRef = duplicateOrder.orderId || String(duplicateOrder._id);
+                    return res.status(409).json({
+                        success: false,
+                        code: 'DUPLICATE_JOB_CARD',
+                        message: `Duplicate Job Card! "${incomingJobCardNo}" already exists in Order #${dupRef}.`,
+                        duplicateOrderId: dupRef,
+                        duplicateOrderMongoId: duplicateOrder._id
+                    });
+                }
+            }
             updateData.jobCardNo = incomingJobCardNo;
             if (incomingJobCardDate) updateData.jobCardDate = incomingJobCardDate;
             updateData.workflowStage = 'completed';
@@ -1478,32 +1491,467 @@ const updateOrder = async (req, res) => {
     }
 };
 
-const updateOrderJobCard = async (req, res) => {
-    const jobCardNo = String(
-        req.body.jobCardNo || req.body.customFields?.['job card no'] || ''
-    ).trim();
-    const jobCardDate = String(
-        req.body.jobCardDate || req.body.customFields?.['job card date'] || ''
-    ).trim();
+const JOB_CARD_NO_KEY_NORMS = new Set(['jobcardno', 'jobcardnumber', 'jobcard']);
+const JOB_CARD_DATE_KEY_NORMS = new Set(['jobcarddate', 'jobcardcreateddate']);
+const JOB_CARD_ALL_KEY_NORMS = new Set([...JOB_CARD_NO_KEY_NORMS, ...JOB_CARD_DATE_KEY_NORMS]);
 
-    if (!jobCardNo) {
-        return res.status(400).json({
-            success: false,
-            message: 'Job card number is required'
+const normalizeFieldKey = (key = '') => normalizeStr(key).replace(/[^a-z0-9]/g, '');
+
+const findDuplicateJobCardOrder = async (jobCardNo, excludeOrderId = null) => {
+    const trimmed = String(jobCardNo || '').trim();
+    if (!trimmed) return null;
+
+    const exactRegex = new RegExp(`^\\s*${escapeRegex(trimmed)}\\s*$`, 'i');
+    const duplicateQuery = {
+        ...ACTIVE_FILTER,
+        $or: [
+            { jobCardNo: exactRegex },
+            { 'customFields.job card no': exactRegex },
+            { 'customFields.Job Card No': exactRegex },
+            { 'customFields.job card number': exactRegex },
+            { 'customFields.Job Card Number': exactRegex },
+            { 'customFields.jobcard no': exactRegex },
+            { 'customFields.jobcard number': exactRegex },
+            { 'customFields.job card': exactRegex },
+            { 'customFields.jobcard': exactRegex },
+            { 'customFields.jobCardNo': exactRegex }
+        ]
+    };
+    if (excludeOrderId) {
+        duplicateQuery._id = { $ne: excludeOrderId };
+    }
+
+    return Order.findOne(duplicateQuery)
+        .select('_id orderId jobCardNo')
+        .lean();
+};
+
+const syncJobCardCustomFields = (order, jobCardNo, jobCardDate) => {
+    const updatedCustomFields = { ...(order.customFields || {}) };
+    Object.keys(updatedCustomFields).forEach((key) => {
+        const kNorm = normalizeFieldKey(key);
+        if (JOB_CARD_NO_KEY_NORMS.has(kNorm)) {
+            updatedCustomFields[key] = jobCardNo;
+        } else if (JOB_CARD_DATE_KEY_NORMS.has(kNorm) && jobCardDate) {
+            updatedCustomFields[key] = jobCardDate;
+        }
+    });
+
+    if (Array.isArray(order.customFieldDefinitions)) {
+        order.customFieldDefinitions.forEach((def) => {
+            if (!def?.id || !def?.label) return;
+            const lNorm = normalizeFieldKey(def.label);
+            if (JOB_CARD_NO_KEY_NORMS.has(lNorm)) {
+                updatedCustomFields[def.id] = jobCardNo;
+            } else if (JOB_CARD_DATE_KEY_NORMS.has(lNorm) && jobCardDate) {
+                updatedCustomFields[def.id] = jobCardDate;
+            }
         });
     }
 
-    req.body = {
-        jobCardNo,
-        jobCardDate,
-        customFields: {
-            'job card no': jobCardNo,
-            'job card date': jobCardDate,
-            'Job Card No': jobCardNo,
-            'Job Card Date': jobCardDate
+    updatedCustomFields['job card no'] = jobCardNo;
+    updatedCustomFields['Job Card No'] = jobCardNo;
+    if (jobCardDate) {
+        updatedCustomFields['job card date'] = jobCardDate;
+        updatedCustomFields['Job Card Date'] = jobCardDate;
+    }
+    return updatedCustomFields;
+};
+
+const updateOrderJobCard = async (req, res) => {
+    try {
+        const query = activeOrderQuery(req.params.id);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order ID'
+            });
         }
-    };
-    return updateOrder(req, res);
+
+        const existingOrder = await Order.findOne(query);
+        if (!existingOrder) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order not found'
+            });
+        }
+
+        const existingJobCardNo = extractJobCardInfo(existingOrder).jobCardNo;
+        const isEditingExisting = Boolean(existingJobCardNo);
+
+        if (normalizeStr(req.authUser?.role) !== 'admin') {
+            const accessRecords = await Access.find({
+                userId: req.authUser._id,
+                resourceKey: { $in: ['job-card', 'orders'] }
+            }).select('resourceKey permissions').lean();
+
+            const hasPerm = (key, action) =>
+                accessRecords.some(r => r.resourceKey === key && Array.isArray(r.permissions) && r.permissions.includes(action));
+
+            if (isEditingExisting) {
+                if (!hasPerm('job-card', 'edit')) {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'You do not have permission to edit job cards.'
+                    });
+                }
+            } else if (!hasPerm('job-card', 'create') && !hasPerm('orders', 'approve')) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'You do not have permission to create job cards.'
+                });
+            }
+        }
+
+        const jobCardNo = String(
+            req.body.jobCardNo || req.body.customFields?.['job card no'] || req.body.customFields?.['Job Card No'] || ''
+        ).trim();
+        const jobCardDate = String(
+            req.body.jobCardDate ?? req.body.customFields?.['job card date'] ?? req.body.customFields?.['Job Card Date'] ?? ''
+        ).trim();
+
+        if (!jobCardNo) {
+            return res.status(400).json({
+                success: false,
+                message: 'Job card number is required'
+            });
+        }
+
+        const duplicateOrder = await findDuplicateJobCardOrder(jobCardNo, existingOrder._id);
+        if (duplicateOrder) {
+            const dupRef = duplicateOrder.orderId || String(duplicateOrder._id);
+            return res.status(409).json({
+                success: false,
+                code: 'DUPLICATE_JOB_CARD',
+                message: `Duplicate Job Card! "${jobCardNo}" already exists in Order #${dupRef}.`,
+                duplicateOrderId: dupRef,
+                duplicateOrderMongoId: duplicateOrder._id
+            });
+        }
+
+        const updatedCustomFields = syncJobCardCustomFields(existingOrder, jobCardNo, jobCardDate);
+
+        req.body = {
+            jobCardNo,
+            ...(jobCardDate ? { jobCardDate } : {}),
+            customFields: updatedCustomFields
+        };
+        return updateOrder(req, res);
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to update job card',
+            error: error.message
+        });
+    }
+};
+
+const deleteOrderJobCard = async (req, res) => {
+    try {
+        const query = activeOrderQuery(req.params.id);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order ID'
+            });
+        }
+
+        const existingOrder = await Order.findOne(query);
+        if (!existingOrder) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order not found'
+            });
+        }
+
+        const { jobCardNo, jobCardDate } = extractJobCardInfo(existingOrder);
+        if (!jobCardNo) {
+            return res.status(400).json({
+                success: false,
+                message: 'No job card found on this order'
+            });
+        }
+
+        const jobCardDefIds = new Set();
+        if (Array.isArray(existingOrder.customFieldDefinitions)) {
+            existingOrder.customFieldDefinitions.forEach((def) => {
+                if (def?.id && def?.label && JOB_CARD_ALL_KEY_NORMS.has(normalizeFieldKey(def.label))) {
+                    jobCardDefIds.add(String(def.id));
+                }
+            });
+        }
+
+        const cleanedCustomFields = {};
+        Object.entries(existingOrder.customFields || {}).forEach(([key, value]) => {
+            if (JOB_CARD_ALL_KEY_NORMS.has(normalizeFieldKey(key)) || jobCardDefIds.has(String(key))) {
+                return;
+            }
+            cleanedCustomFields[key] = value;
+        });
+
+        const nextStage = existingOrder.inventoryDetails?.submittedToPC
+            ? 'pending_jobcard'
+            : 'pending_inventory';
+
+        const actorName = req.authUser?.name ||
+            (req.headers['x-user-name'] ? decodeURIComponent(req.headers['x-user-name']) : '') ||
+            'Team Member';
+
+        const deletedEntry = {
+            jobCardNo,
+            jobCardDate: jobCardDate || '',
+            createdBy: existingOrder.jobCardCreatedBy || null,
+            createdAt: existingOrder.jobCardCreatedAt || null,
+            deletedBy: getActorUserId(req),
+            deletedByName: actorName,
+            deletedAt: new Date()
+        };
+
+        const updatedOrder = await Order.findOneAndUpdate(
+            query,
+            {
+                $set: {
+                    jobCardNo: '',
+                    jobCardDate: '',
+                    jobCardCreatedBy: null,
+                    jobCardCreatedAt: null,
+                    workflowStage: nextStage,
+                    customFields: cleanedCustomFields
+                },
+                $push: {
+                    deletedJobCards: deletedEntry
+                }
+            },
+            { new: true, runValidators: true }
+        );
+
+        const obj = typeof updatedOrder.toObject === 'function' ? updatedOrder.toObject() : { ...updatedOrder };
+        obj.workflowStage = resolveWorkflowStage(obj);
+
+        return res.status(200).json({
+            success: true,
+            message: 'Job card deleted. You can retrieve it from Retrieve / Ex Orders.',
+            data: obj
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to delete job card',
+            error: error.message
+        });
+    }
+};
+
+const getDeletedJobCards = async (req, res) => {
+    try {
+        const user = req.authUser;
+        if (!user || !user._id) {
+            return res.status(401).json({
+                success: false,
+                message: 'Authentication required'
+            });
+        }
+
+        const isAdmin = normalizeStr(user.role) === 'admin';
+        let accessRecords = [];
+        if (!isAdmin) {
+            accessRecords = await Access.find({ userId: user._id })
+                .select('resourceKey permissions')
+                .lean();
+            const hasPerm = (key, action) =>
+                accessRecords.some(r => r.resourceKey === key && Array.isArray(r.permissions) && r.permissions.includes(action));
+            if (!hasPerm('ex-orders', 'view') && !hasPerm('job-card', 'approve')) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'You do not have permission to view deleted job cards.'
+                });
+            }
+        }
+
+        const visibilityQuery = buildOrderVisibilityQuery(user, accessRecords);
+        const query = mergeQuery(
+            { ...ACTIVE_FILTER, 'deletedJobCards.0': { $exists: true } },
+            visibilityQuery
+        );
+
+        const orders = await Order.find(query)
+            .select('_id orderId customer crmName product jobCardNo deletedJobCards workflowStage inventoryCategory jobCardCategory inventoryDetails createdBy crmEmail')
+            .lean();
+
+        const rows = [];
+        orders.forEach((order) => {
+            (order.deletedJobCards || []).forEach((entry) => {
+                if (!entry || !entry.jobCardNo) return;
+                rows.push({
+                    _id: entry._id,
+                    deletedJobCardId: entry._id,
+                    orderMongoId: order._id,
+                    orderId: order.orderId,
+                    customer: order.customer || '',
+                    crmName: order.crmName || '',
+                    product: order.product || '',
+                    currentJobCardNo: order.jobCardNo || '',
+                    jobCardNo: entry.jobCardNo,
+                    jobCardDate: entry.jobCardDate || '',
+                    deletedByName: entry.deletedByName || '',
+                    deletedAt: entry.deletedAt || null
+                });
+            });
+        });
+
+        rows.sort((a, b) => new Date(b.deletedAt || 0) - new Date(a.deletedAt || 0));
+
+        return res.status(200).json({
+            success: true,
+            data: rows
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to fetch deleted job cards',
+            error: error.message
+        });
+    }
+};
+
+const restoreOrderJobCard = async (req, res) => {
+    try {
+        const query = activeOrderQuery(req.params.id);
+        if (!query) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order ID'
+            });
+        }
+
+        const existingOrder = await Order.findOne(query);
+        if (!existingOrder) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order not found'
+            });
+        }
+
+        const history = Array.isArray(existingOrder.deletedJobCards) ? existingOrder.deletedJobCards : [];
+        if (history.length === 0) {
+            return res.status(404).json({
+                success: false,
+                message: 'No deleted job card found to retrieve for this order'
+            });
+        }
+
+        const targetId = String(req.body?.deletedJobCardId || '').trim();
+        const entry = targetId
+            ? history.find(item => String(item._id) === targetId)
+            : history[history.length - 1];
+
+        if (!entry || !entry.jobCardNo) {
+            return res.status(404).json({
+                success: false,
+                message: 'Deleted job card entry not found'
+            });
+        }
+
+        const currentJcNo = extractJobCardInfo(existingOrder).jobCardNo;
+        if (currentJcNo) {
+            return res.status(409).json({
+                success: false,
+                message: `This order already has an active Job Card (#${currentJcNo}). Delete it first before retrieving "${entry.jobCardNo}".`
+            });
+        }
+
+        const duplicateOrder = await findDuplicateJobCardOrder(entry.jobCardNo, existingOrder._id);
+        if (duplicateOrder) {
+            const dupRef = duplicateOrder.orderId || String(duplicateOrder._id);
+            return res.status(409).json({
+                success: false,
+                code: 'DUPLICATE_JOB_CARD',
+                message: `Duplicate Job Card! "${entry.jobCardNo}" already exists in Order #${dupRef}.`,
+                duplicateOrderId: dupRef,
+                duplicateOrderMongoId: duplicateOrder._id
+            });
+        }
+
+        const restoredCustomFields = syncJobCardCustomFields(
+            existingOrder,
+            entry.jobCardNo,
+            entry.jobCardDate || ''
+        );
+
+        const updatedOrder = await Order.findOneAndUpdate(
+            query,
+            {
+                $set: {
+                    jobCardNo: entry.jobCardNo,
+                    jobCardDate: entry.jobCardDate || '',
+                    jobCardCreatedBy: entry.createdBy || getActorUserId(req),
+                    jobCardCreatedAt: entry.createdAt || new Date(),
+                    workflowStage: 'completed',
+                    customFields: restoredCustomFields
+                },
+                $pull: {
+                    deletedJobCards: { _id: entry._id }
+                }
+            },
+            { new: true, runValidators: true }
+        );
+
+        const obj = typeof updatedOrder.toObject === 'function' ? updatedOrder.toObject() : { ...updatedOrder };
+        obj.workflowStage = resolveWorkflowStage(obj);
+
+        return res.status(200).json({
+            success: true,
+            message: `Job Card "${entry.jobCardNo}" retrieved successfully!`,
+            data: obj
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to retrieve job card',
+            error: error.message
+        });
+    }
+};
+
+const permanentDeleteJobCard = async (req, res) => {
+    try {
+        const query = activeOrderQuery(req.params.id);
+        const deletedJobCardId = String(req.params.deletedJobCardId || '').trim();
+        if (!query || !mongoose.Types.ObjectId.isValid(deletedJobCardId)) {
+            return res.status(400).json({
+                success: false,
+                message: 'Invalid order or deleted job card ID'
+            });
+        }
+
+        const updatedOrder = await Order.findOneAndUpdate(
+            query,
+            {
+                $pull: {
+                    deletedJobCards: { _id: deletedJobCardId }
+                }
+            },
+            { new: true }
+        );
+
+        if (!updatedOrder) {
+            return res.status(404).json({
+                success: false,
+                message: 'Order not found'
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: 'Deleted job card permanently removed'
+        });
+    } catch (error) {
+        return res.status(500).json({
+            success: false,
+            message: 'Failed to permanently delete job card',
+            error: error.message
+        });
+    }
 };
 
 const generateOrderReceipt = async (req, res) => {
@@ -2482,6 +2930,10 @@ module.exports = {
     getOrderById,
     updateOrder,
     updateOrderJobCard,
+    deleteOrderJobCard,
+    getDeletedJobCards,
+    restoreOrderJobCard,
+    permanentDeleteJobCard,
     generateOrderReceipt,
     deleteOrder,
     getDeletedOrders,

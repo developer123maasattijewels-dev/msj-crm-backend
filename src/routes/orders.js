@@ -21,6 +21,10 @@ const {
     getOrderById,
     updateOrder,
     updateOrderJobCard,
+    deleteOrderJobCard,
+    getDeletedJobCards,
+    restoreOrderJobCard,
+    permanentDeleteJobCard,
     generateOrderReceipt,
     deleteOrder,
     getDeletedOrders,
@@ -64,10 +68,14 @@ router.get('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'expo
 router.post('/export-excel', requireModuleAccess(['orders', 'orders-view'], 'export'), exportOrdersExcel);
 router.get('/', requireModuleAccess('orders', 'view'), getOrders);
 router.get('/deleted', requireModuleAccess('ex-orders', 'view'), getDeletedOrders);
+router.get('/job-cards/deleted', getDeletedJobCards);
 router.post('/:id/restore', requireModuleAccess('ex-orders', 'approve'), restoreOrder);
 router.delete('/deleted/:id', requireModuleAccess('ex-orders', 'delete'), permanentDeleteOrder);
 router.get('/:id', requireModuleAccess(['orders', 'orders-view'], 'view'), getOrderById);
-router.put('/:id/job-card', requireModuleAccess('orders', 'approve'), updateOrderJobCard);
+router.put('/:id/job-card', requireModuleAccess(['job-card', 'orders'], ['create', 'edit', 'approve']), updateOrderJobCard);
+router.delete('/:id/job-card', requireModuleAccess('job-card', 'delete'), deleteOrderJobCard);
+router.post('/:id/job-card/restore', requireModuleAccess(['job-card', 'ex-orders'], 'approve'), restoreOrderJobCard);
+router.delete('/:id/job-card/deleted/:deletedJobCardId', requireModuleAccess('ex-orders', 'delete'), permanentDeleteJobCard);
 router.post('/:id/receipt', requireModuleAccess('receipts', 'create'), generateOrderReceipt);
 router.put('/:id', requireModuleAccess(['orders', 'orders-view'], 'edit'), updateOrder);
 router.put('/:id/inventory', requireModuleAccess(['order-inventory', 'inventory', 'orders'], ['edit', 'approve']), verifyInventory);

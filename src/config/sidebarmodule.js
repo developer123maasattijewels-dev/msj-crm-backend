@@ -204,6 +204,16 @@ const sidebarModules = [
         description: "Verify jewellery stock, gold/diamond availability, update shortage and notify PC Department"
     },
     {
+        key: "job-card",
+        name: "Job Card",
+        route: "/orders/view/:id",
+        parentKey: "orders",
+        group: "Sales & CRM",
+        showInSidebar: false,
+        actions: ["view", "create", "edit", "delete", "approve"],
+        description: "View, create, edit, soft-delete (move to Retrieve / Ex Orders), and retrieve deleted job cards on Order Details"
+    },
+    {
         key: "inventory",
         name: "Order Inventory",
         route: "/orders",

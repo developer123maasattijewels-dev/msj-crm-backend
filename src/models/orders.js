@@ -151,6 +151,46 @@ const orderSchema = new mongoose.Schema(
             default: null
         },
 
+        deletedJobCards: {
+            type: [
+                {
+                    jobCardNo: {
+                        type: String,
+                        default: '',
+                        trim: true
+                    },
+                    jobCardDate: {
+                        type: String,
+                        default: ''
+                    },
+                    createdBy: {
+                        type: mongoose.Schema.Types.ObjectId,
+                        ref: 'User',
+                        default: null
+                    },
+                    createdAt: {
+                        type: Date,
+                        default: null
+                    },
+                    deletedBy: {
+                        type: mongoose.Schema.Types.ObjectId,
+                        ref: 'User',
+                        default: null
+                    },
+                    deletedByName: {
+                        type: String,
+                        default: '',
+                        trim: true
+                    },
+                    deletedAt: {
+                        type: Date,
+                        default: Date.now
+                    }
+                }
+            ],
+            default: []
+        },
+
         payment: {
             type: String,
             default: 'Pending'
