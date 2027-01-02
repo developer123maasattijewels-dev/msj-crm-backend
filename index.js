@@ -37,7 +37,11 @@ const allowedOrigins = String(process.env.CLIENT_URL || '')
     .split(',')
     .map(origin => origin.trim())
     .filter(Boolean)
-app.use(cors(allowedOrigins.length ? { origin: allowedOrigins, credentials: true } : undefined))
+app.use(cors(
+    allowedOrigins.length
+        ? { origin: allowedOrigins, credentials: true, exposedHeaders: ['Date'] }
+        : { exposedHeaders: ['Date'] }
+))
 app.use((req, res, next) => {
     const acceptEncoding = String(req.headers['accept-encoding'] || '');
     if (!acceptEncoding.includes('gzip')) return next();
@@ -69,6 +73,27 @@ app.use((req, res, next) => {
     return next();
 });
 app.use('/uploads', express.static(path.join(__dirname, 'public', 'Uploads')))
+
+app.get('/server-time', (_req, res) => {
+    const now = new Date()
+    const parts = Object.fromEntries(
+        new Intl.DateTimeFormat('en-GB', {
+            timeZone: 'Asia/Kolkata',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit'
+        })
+            .formatToParts(now)
+            .filter(part => part.type !== 'literal')
+            .map(part => [part.type, part.value])
+    )
+    res.setHeader('Cache-Control', 'no-store')
+    return res.json({
+        success: true,
+        serverTime: now.toISOString(),
+        todayISO: `${parts.year}-${parts.month}-${parts.day}`
+    })
+})
 
 connectDB()
 

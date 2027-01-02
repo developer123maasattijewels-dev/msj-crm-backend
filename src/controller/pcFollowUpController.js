@@ -52,12 +52,28 @@ const cleanStr = (value, maxLen = 200) =>
 const escapeRegex = (value) =>
   String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-const getTodayIST = () => {
+const istDatePartsFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
+const getTodayIST = (date = new Date()) => {
+  const parts = istDatePartsFormatter.formatToParts(date);
+  const map = {};
+  parts.forEach((part) => {
+    if (part.type !== 'literal') map[part.type] = part.value;
+  });
+  return `${map.year}-${map.month}-${map.day}`;
+};
+
+const getServerTimeMeta = () => {
   const now = new Date();
-  const ist = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  return `${ist.getFullYear()}-${String(ist.getMonth() + 1).padStart(2, '0')}-${String(
-    ist.getDate()
-  ).padStart(2, '0')}`;
+  return {
+    serverTime: now.toISOString(),
+    todayISO: getTodayIST(now),
+  };
 };
 
 const formatDisplayDate = (dateStr) => {
@@ -551,6 +567,7 @@ const listFollowUps = async (req, res) => {
 
     return res.json({
       success: true,
+      ...getServerTimeMeta(),
       roleKey,
       roleLabel: ROLE_LABELS[roleKey] || 'User',
       permissions: caps,
@@ -588,7 +605,7 @@ const getFollowUpById = async (req, res) => {
       return res.status(403).json({ success: false, message: 'Access denied to this follow-up.' });
     }
 
-    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
+    return res.json({ success: true, ...getServerTimeMeta(), data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     console.error('[PcFollowUp] getById error:', err);
     return res.status(500).json({ success: false, message: 'Failed to load follow-up.' });
@@ -791,6 +808,7 @@ const createBatchRequest = async (req, res) => {
 
     return res.status(201).json({
       success: true,
+      ...getServerTimeMeta(),
       message: `Sent ${inserted.length} follow-up request${inserted.length > 1 ? 's' : ''} to ${resolvedPCName}.`,
       data: inserted.map((doc) => serializeRecord(doc, caps, roleKey)),
     });
@@ -965,6 +983,7 @@ const createDirectFollowUp = async (req, res) => {
 
     return res.status(201).json({
       success: true,
+      ...getServerTimeMeta(),
       data: serializeRecord(created, caps, roleKey),
     });
   } catch (err) {
@@ -1049,7 +1068,7 @@ const acceptRequest = async (req, res) => {
       eventPayload: { type: 'accepted', id: String(doc._id) },
     }).catch(() => {});
 
-    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
+    return res.json({ success: true, ...getServerTimeMeta(), data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     console.error('[PcFollowUp] accept error:', err);
     return res.status(500).json({ success: false, message: 'Failed to accept request.' });
@@ -1251,6 +1270,7 @@ const addDailyUpdate = async (req, res) => {
 
     return res.json({
       success: true,
+      ...getServerTimeMeta(),
       didAdvance,
       nextStage: didAdvance ? nextStage : null,
       data: serializeRecord(doc, caps, roleKey),
@@ -1397,7 +1417,7 @@ const editFollowUp = async (req, res) => {
       emitSocketSync([], { type: 'edited', id: String(doc._id) });
     }
 
-    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
+    return res.json({ success: true, ...getServerTimeMeta(), data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     const dupRes = handleMongoDuplicateError(err, res);
     if (dupRes) return dupRes;
@@ -1485,7 +1505,7 @@ const reminderAction = async (req, res) => {
       }).catch(() => {});
     }
 
-    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
+    return res.json({ success: true, ...getServerTimeMeta(), data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     console.error('[PcFollowUp] reminder error:', err);
     return res.status(500).json({ success: false, message: 'Failed to process reminder.' });
@@ -1534,7 +1554,7 @@ const deleteFollowUp = async (req, res) => {
 
     emitSocketSync([], { type: 'deleted', id: String(doc._id) });
 
-    return res.json({ success: true, message: `Deleted ${doc.articleNo}.` });
+    return res.json({ success: true, ...getServerTimeMeta(), message: `Deleted ${doc.articleNo}.` });
   } catch (err) {
     console.error('[PcFollowUp] delete error:', err);
     return res.status(500).json({ success: false, message: 'Failed to delete follow-up.' });
