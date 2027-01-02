@@ -14,11 +14,21 @@ const {
   deleteFollowUp,
 } = require('../controller/pcFollowUpController');
 
-// Every route requires a verified JWT AND access to the `pcfollowups` module
-// (Admins automatically bypass requireModuleAccess). Fine-grained RBAC &
-// ownership checks are enforced strictly inside each controller.
+const PC_FOLLOWUP_VIEW_KEYS = [
+  'pcfollowups',
+  'pcfollowups-requests',
+  'pcfollowups-active',
+  'pcfollowups-daily',
+  'pcfollowups-pipeline',
+  'pcfollowups-reminders',
+  'pcfollowups-all',
+];
+
+// Every route requires a verified JWT AND view access to `pcfollowups` or any sub-module
+// (Admins automatically bypass). Fine-grained action/ownership checks are strictly
+// enforced inside each controller against MongoDB Access records + user role.
 router.use(authenticateUser);
-router.use(requireModuleAccess('pcfollowups', 'view'));
+router.use(requireModuleAccess(PC_FOLLOWUP_VIEW_KEYS, 'view'));
 
 // List & Detail
 router.get('/', listFollowUps);
@@ -33,10 +43,10 @@ router.patch('/:id/accept', acceptRequest);
 router.post('/:id/daily-update', addDailyUpdate);
 router.post('/:id/reminder', reminderAction);
 
-// Edit Metadata (PC / Admin)
+// Edit Metadata (PC / Admin / permitted users)
 router.patch('/:id', editFollowUp);
 
-// Soft Delete (Admin only)
+// Soft Delete (Admin / explicitly permitted users)
 router.delete('/:id', deleteFollowUp);
 
 module.exports = router;

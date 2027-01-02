@@ -297,6 +297,88 @@ const sidebarModules = [
         description: "Store opening/closing procedures, security checks and daily audits"
     },
 
+    // PC & PRODUCTION FOLLOW-UPS
+    {
+        key: "pcfollowups",
+        name: "Follow Ups (PC & Production)",
+        route: "/pcfollowups",
+        group: "Management",
+        showInSidebar: true,
+        isParent: true,
+        actions: ["view", "export"],
+        description: "Centralized CRM, PC and Production follow-up system with daily tracking and email alerts"
+    },
+    {
+        key: "pcfollowups-requests",
+        name: "CRM → PC Requests",
+        route: "/pcfollowups",
+        parentKey: "pcfollowups",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view", "create", "approve"],
+        description: "View CRM-to-PC request queue; assign urgent/job articles to PC; accept incoming requests"
+    },
+    {
+        key: "pcfollowups-active",
+        name: "Active Follow-ups & Direct Add",
+        route: "/pcfollowups",
+        parentKey: "pcfollowups",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view", "create", "edit", "delete"],
+        description: "View active floor follow-ups; add direct records; edit order/stage details; soft-delete records"
+    },
+    {
+        key: "pcfollowups-daily",
+        name: "Daily Follow-up Updates",
+        route: "/pcfollowups",
+        parentKey: "pcfollowups",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view", "create", "approve"],
+        description: "View daily PC update logs; post daily status/delay/commitment updates; advance to next stage"
+    },
+    {
+        key: "pcfollowups-pipeline",
+        name: "Process Pipeline (20 Stages)",
+        route: "/pcfollowups",
+        parentKey: "pcfollowups",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view"],
+        description: "View 20-stage jewellery manufacturing progress board"
+    },
+    {
+        key: "pcfollowups-reminders",
+        name: "Reminders & Completed Archive",
+        route: "/pcfollowups",
+        parentKey: "pcfollowups",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view", "edit"],
+        description: "View overdue/today reminders and completed archive; send pings, snooze & acknowledge"
+    },
+    {
+        key: "pcfollowups-all",
+        name: "View All Departments' Follow-ups",
+        route: "/pcfollowups",
+        parentKey: "pcfollowups",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view"],
+        description: "Allow user to view follow-ups across all CRM and PC members instead of only own assigned/requested records"
+    },
+    {
+        key: "pcfollowups-client-code",
+        name: "View Client Codes & CRM Notes",
+        route: "/pcfollowups",
+        parentKey: "pcfollowups",
+        group: "Management",
+        showInSidebar: false,
+        actions: ["view"],
+        description: "Allow viewing Client Codes and internal CRM request notes (keep unchecked for floor Production staff)"
+    },
+
     // USERS
     {
         key: "users",

@@ -1,7 +1,14 @@
 const mongoose = require('mongoose');
 const Users = require('../models/usermodel');
-const ActivityNotification = require('../models/activityNotificationModel');
+const Access = require('../models/Access');
 const { getIO } = require('../sockets/socket');
+const {
+  dispatchNotifications,
+  findUsersByIds,
+  findUsersByIdentifier,
+  findAdmins,
+  deduplicateUsers,
+} = require('../comman/notificationService');
 const {
   PcFollowUp,
   PRODUCTION_PROCESSES,
@@ -12,6 +19,17 @@ const {
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_BATCH_SIZE = 50;
+
+const GRANULAR_KEYS = [
+  'pcfollowups',
+  'pcfollowups-requests',
+  'pcfollowups-active',
+  'pcfollowups-daily',
+  'pcfollowups-pipeline',
+  'pcfollowups-reminders',
+  'pcfollowups-all',
+  'pcfollowups-client-code',
+];
 
 const ROLE_LABELS = {
   admin: 'Admin / Management',
@@ -37,10 +55,30 @@ const escapeRegex = (value) =>
 const getTodayIST = () => {
   const now = new Date();
   const ist = new Date(now.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
-  const y = ist.getFullYear();
-  const m = String(ist.getMonth() + 1).padStart(2, '0');
-  const d = String(ist.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return `${ist.getFullYear()}-${String(ist.getMonth() + 1).padStart(2, '0')}-${String(
+    ist.getDate()
+  ).padStart(2, '0')}`;
+};
+
+const formatDisplayDate = (dateStr) => {
+  if (!dateStr) return '—';
+  if (DATE_RE.test(String(dateStr))) {
+    const [y, m, d] = String(dateStr).split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return dt.toLocaleDateString('en-IN', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+  }
+  const parsed = new Date(dateStr);
+  if (Number.isNaN(parsed.getTime())) return String(dateStr);
+  return parsed.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'Asia/Kolkata',
+  });
 };
 
 const addDaysISO = (baseISO, days) => {
@@ -85,6 +123,144 @@ const resolveRoleKey = (user) => {
   return role === 'manager' ? 'pc' : 'crm';
 };
 
+/**
+ * Granular Permission Resolver:
+ * - Admin always gets every permission.
+ * - If user has ANY explicit `pcfollowups-*` Access record configured in DB,
+ *   those exact checkboxes are enforced strictly!
+ * - Otherwise (legacy users with only `pcfollowups: ['view']`), fall back to
+ *   safe department defaults (never granting `delete` or cross-CRM access).
+ */
+const resolveCapabilities = async (user, roleKey) => {
+  if (roleKey === 'admin') {
+    return {
+      isGranular: true,
+      canViewRequests: true,
+      canRequestToPC: true,
+      canAcceptRequest: true,
+      canViewActive: true,
+      canCreateDirect: true,
+      canEditDetails: true,
+      canDelete: true,
+      canViewDaily: true,
+      canUpdateStatus: true,
+      canAdvanceStage: true,
+      canViewPipeline: true,
+      canViewReminders: true,
+      canManageReminders: true,
+      canViewAll: true,
+      canViewClientCode: true,
+      canExport: true,
+    };
+  }
+
+  const accessDocs = await Access.find({
+    userId: user._id,
+    resourceKey: { $in: GRANULAR_KEYS },
+  })
+    .select('resourceKey permissions')
+    .lean();
+
+  const accessMap = new Map();
+  accessDocs.forEach((doc) => {
+    accessMap.set(doc.resourceKey, new Set(Array.isArray(doc.permissions) ? doc.permissions : []));
+  });
+
+  const hasPerm = (key, action) => Boolean(accessMap.get(key)?.has(action));
+  const hasAnyGranular = GRANULAR_KEYS.some(
+    (key) => key !== 'pcfollowups' && accessMap.has(key)
+  );
+  const hasParentExport = hasPerm('pcfollowups', 'export');
+
+  if (hasAnyGranular) {
+    return {
+      isGranular: true,
+      canViewRequests: hasPerm('pcfollowups-requests', 'view'),
+      canRequestToPC: hasPerm('pcfollowups-requests', 'create'),
+      canAcceptRequest: hasPerm('pcfollowups-requests', 'approve'),
+      canViewActive: hasPerm('pcfollowups-active', 'view'),
+      canCreateDirect: hasPerm('pcfollowups-active', 'create'),
+      canEditDetails: hasPerm('pcfollowups-active', 'edit'),
+      canDelete: hasPerm('pcfollowups-active', 'delete'),
+      canViewDaily: hasPerm('pcfollowups-daily', 'view'),
+      canUpdateStatus: hasPerm('pcfollowups-daily', 'create'),
+      canAdvanceStage: hasPerm('pcfollowups-daily', 'approve'),
+      canViewPipeline: hasPerm('pcfollowups-pipeline', 'view'),
+      canViewReminders: hasPerm('pcfollowups-reminders', 'view'),
+      canManageReminders: hasPerm('pcfollowups-reminders', 'edit'),
+      canViewAll: hasPerm('pcfollowups-all', 'view'),
+      canViewClientCode: hasPerm('pcfollowups-client-code', 'view'),
+      canExport: hasParentExport,
+    };
+  }
+
+  // Legacy department fallback (when only `pcfollowups: ['view']` is granted)
+  if (roleKey === 'pc') {
+    return {
+      isGranular: false,
+      canViewRequests: true,
+      canRequestToPC: false,
+      canAcceptRequest: true,
+      canViewActive: true,
+      canCreateDirect: true,
+      canEditDetails: true,
+      canDelete: false,
+      canViewDaily: true,
+      canUpdateStatus: true,
+      canAdvanceStage: true,
+      canViewPipeline: true,
+      canViewReminders: true,
+      canManageReminders: true,
+      canViewAll: false,
+      canViewClientCode: true,
+      canExport: hasParentExport || true,
+    };
+  }
+
+  if (roleKey === 'production') {
+    return {
+      isGranular: false,
+      canViewRequests: false,
+      canRequestToPC: false,
+      canAcceptRequest: false,
+      canViewActive: true,
+      canCreateDirect: false,
+      canEditDetails: false,
+      canDelete: false,
+      canViewDaily: false,
+      canUpdateStatus: true,
+      canAdvanceStage: true,
+      canViewPipeline: true,
+      canViewReminders: false,
+      canManageReminders: false,
+      canViewAll: false,
+      canViewClientCode: false,
+      canExport: hasParentExport,
+    };
+  }
+
+  // Default: CRM (strictly own requests + daily updates)
+  return {
+    isGranular: false,
+    canViewRequests: true,
+    canRequestToPC: true,
+    canAcceptRequest: false,
+    canViewActive: false,
+    canCreateDirect: false,
+    canEditDetails: false,
+    canDelete: false,
+    canViewDaily: true,
+    canUpdateStatus: false,
+    canAdvanceStage: false,
+    canViewPipeline: false,
+    canViewReminders: true,
+    canManageReminders: true,
+    canViewAll: false,
+    canViewClientCode: true,
+    canExport: hasParentExport || true,
+  };
+};
+
 const exactNameRegex = (name) => {
   const cleaned = cleanStr(name, 120);
   if (!cleaned) return null;
@@ -93,12 +269,16 @@ const exactNameRegex = (name) => {
 
 const resolveUserDoc = async (userId, name) => {
   if (userId && mongoose.isValidObjectId(userId)) {
-    const byId = await Users.findById(userId).select('_id name department role').lean();
+    const byId = await Users.findById(userId)
+      .select('_id name email department role emailNotificationsEnabled')
+      .lean();
     if (byId) return byId;
   }
   const rx = exactNameRegex(name);
   if (rx) {
-    const byName = await Users.findOne({ name: rx }).select('_id name department role').lean();
+    const byName = await Users.findOne({ name: rx })
+      .select('_id name email department role emailNotificationsEnabled')
+      .lean();
     if (byName) return byName;
   }
   return null;
@@ -132,34 +312,32 @@ const isOwnerOfRecord = (record, user, roleKey) => {
   return false;
 };
 
-const serializeRecord = (doc, roleKey) => {
+const serializeRecord = (doc, caps, roleKey) => {
   const obj = typeof doc.toObject === 'function' ? doc.toObject() : { ...doc };
   const id = String(obj._id);
-
-  // Strip sensitive client & internal CRM request fields for floor Production role
-  const isProd = roleKey === 'production';
+  const hideClient = !caps?.canViewClientCode && roleKey !== 'admin';
 
   return {
     id,
     _id: id,
     source: obj.source,
     requestStatus: obj.requestStatus,
-    requestedBy: isProd ? '' : obj.requestedBy,
-    requestedByUserId: isProd ? null : obj.requestedByUserId,
+    requestedBy: hideClient && roleKey === 'production' ? '' : obj.requestedBy,
+    requestedByUserId: hideClient && roleKey === 'production' ? null : obj.requestedByUserId,
     requestedAt: obj.requestedAt,
-    requestNote: isProd ? '' : obj.requestNote,
+    requestNote: hideClient ? '' : obj.requestNote,
     orderRefId: obj.orderRefId || null,
     orderId: obj.orderId,
     articleNo: obj.articleNo,
     jobCardNo: obj.jobCardNo,
     jobCardDate: obj.jobCardDate,
     skuCode: obj.skuCode,
-    clientCode: isProd ? '' : obj.clientCode,
+    clientCode: hideClient ? '' : obj.clientCode,
     itemName: obj.itemName,
     purity: obj.purity,
     grossWeight: obj.grossWeight,
-    crmName: isProd ? '' : obj.crmName,
-    crmUserId: isProd ? null : obj.crmUserId,
+    crmName: hideClient && roleKey === 'production' ? '' : obj.crmName,
+    crmUserId: hideClient && roleKey === 'production' ? null : obj.crmUserId,
     assignedPC: obj.assignedPC,
     assignedPCUserId: obj.assignedPCUserId,
     productionLead: obj.productionLead,
@@ -193,7 +371,7 @@ const serializeRecord = (doc, roleKey) => {
       remark: l.remark,
     })),
     history: (obj.history || [])
-      .filter((h) => !(isProd && h.action === 'requested'))
+      .filter((h) => !(hideClient && h.action === 'requested'))
       .map((h) => ({
         id: String(h._id || h.id || ''),
         action: h.action,
@@ -213,53 +391,84 @@ const serializeRecord = (doc, roleKey) => {
   };
 };
 
-// Safe real-time notification + Socket.IO push (never breaks primary DB write)
-const emitSafeNotifications = async ({
-  targetUserIds = [],
+// ─── Real-Time Socket + In-App Bell + HTML Email Helper ──────────────────────
+const excludeActor = (users = [], actorUserId) =>
+  users.filter((u) => u && u._id && String(u._id) !== String(actorUserId || ''));
+
+const resolveRecipientUsers = async ({ userIds = [], names = [], includeAdmins = false }) => {
+  const lists = [];
+  const validIds = [...new Set(userIds.filter((id) => id && mongoose.isValidObjectId(id)).map(String))];
+  if (validIds.length) {
+    lists.push(await findUsersByIds(validIds));
+  }
+  const cleanNames = [...new Set(names.map((n) => cleanStr(n, 120)).filter(Boolean))];
+  if (cleanNames.length) {
+    const byName = await Promise.all(cleanNames.map((name) => findUsersByIdentifier(name)));
+    lists.push(...byName);
+  }
+  if (includeAdmins) {
+    lists.push(await findAdmins());
+  }
+  return deduplicateUsers(lists);
+};
+
+const emitSocketSync = (targetUserIds = [], eventPayload = {}) => {
+  try {
+    const io = getIO();
+    if (!io) return;
+    targetUserIds.forEach((uid) => {
+      io.to(`user_${uid}`).emit('pc_followup_updated', eventPayload);
+    });
+    io.emit('pc_followup_sync', { ts: Date.now(), ...eventPayload });
+  } catch {
+    // Ignore if Socket.IO is unavailable
+  }
+};
+
+const sendFollowUpEmailAndBell = async ({
+  actorUser,
+  userIds = [],
+  names = [],
+  includeAdmins = false,
   title,
   message,
-  notifType = 'order_crm_assigned',
+  eyebrow = 'FOLLOW-UP NOTIFICATION',
+  subject,
+  details = [],
+  items = [],
   entityId = '',
   eventPayload = {},
 }) => {
-  const uniqueIds = [
-    ...new Set(
-      targetUserIds
-        .filter((id) => id && mongoose.isValidObjectId(id))
-        .map((id) => String(id))
-    ),
-  ];
-
-  // In-app notification bell records (reusing existing ActivityNotification enum safely)
-  if (uniqueIds.length && title && message) {
-    await Promise.allSettled(
-      uniqueIds.map((uid) =>
-        ActivityNotification.create({
-          recipient: uid,
-          title: cleanStr(title, 140),
-          message: cleanStr(message, 400),
-          type: notifType,
-          entityType: 'order',
-          entityId: cleanStr(entityId, 80),
-          route: '/pcfollowups',
-        })
-      )
-    );
-  }
-
-  // Real-time Socket.IO event
   try {
-    const io = getIO();
-    if (io) {
-      if (uniqueIds.length) {
-        uniqueIds.forEach((uid) => {
-          io.to(`user_${uid}`).emit('pc_followup_updated', eventPayload);
-        });
-      }
-      io.emit('pc_followup_sync', { ts: Date.now(), ...eventPayload });
-    }
-  } catch {
-    // Socket might not be initialized in standalone scripts; ignore safely
+    const resolved = await resolveRecipientUsers({ userIds, names, includeAdmins });
+    const recipients = excludeActor(resolved, actorUser?._id);
+
+    emitSocketSync(
+      recipients.map((u) => String(u._id)),
+      eventPayload
+    );
+
+    if (!recipients.length) return null;
+
+    return await dispatchNotifications({
+      recipients,
+      title: cleanStr(title, 160),
+      message: cleanStr(message, 1200),
+      type: 'order_crm_assigned', // reuses existing valid ActivityNotification enum safely
+      entityType: 'order',
+      entityId: cleanStr(entityId, 80),
+      route: '/pcfollowups',
+      emailEyebrow: eyebrow,
+      emailSubject: subject || `[MSJ ERP] ${title}`,
+      emailDetails: details,
+      emailItems: items,
+      footerNote: 'Maa Satti Jewels ERP — Centralized Follow-up Management System',
+      senderUserId: actorUser?._id,
+      createInApp: true,
+    });
+  } catch (err) {
+    console.error('[PcFollowUp] Notification/email error:', err.message);
+    return null;
   }
 };
 
@@ -280,23 +489,28 @@ const listFollowUps = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
     const scope = String(req.query.scope || 'mine').toLowerCase();
 
     const filter = { isDeleted: false };
 
-    if (roleKey === 'crm') {
+    if (roleKey === 'admin' || caps.canViewAll) {
+      // Authorized to see all records across CRM & PC
+    } else if (roleKey === 'crm') {
       const rx = exactNameRegex(user.name);
       filter.$or = [
         { crmUserId: user._id },
         { requestedByUserId: user._id },
         ...(rx ? [{ crmName: rx }, { requestedBy: rx }] : []),
       ];
-    } else if (roleKey === 'pc' && scope !== 'team') {
-      const rx = exactNameRegex(user.name);
-      filter.$or = [
-        { assignedPCUserId: user._id },
-        ...(rx ? [{ assignedPC: rx }] : []),
-      ];
+    } else if (roleKey === 'pc') {
+      if (scope !== 'team') {
+        const rx = exactNameRegex(user.name);
+        filter.$or = [
+          { assignedPCUserId: user._id },
+          ...(rx ? [{ assignedPC: rx }] : []),
+        ];
+      }
     } else if (roleKey === 'production') {
       const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
       filter.$or = [
@@ -305,7 +519,6 @@ const listFollowUps = async (req, res) => {
       ];
     }
 
-    // Optional strict query filters (validated against enums)
     const statusQ = cleanStr(req.query.status, 40);
     if (statusQ && FOLLOWUP_STATUSES.includes(statusQ)) filter.status = statusQ;
 
@@ -328,7 +541,7 @@ const listFollowUps = async (req, res) => {
             { itemName: rx },
             { assignedPC: rx },
             { productionLead: rx },
-            ...(roleKey !== 'production' ? [{ crmName: rx }, { clientCode: rx }] : []),
+            ...(caps.canViewClientCode ? [{ crmName: rx }, { clientCode: rx }] : []),
           ],
         },
       ]);
@@ -340,13 +553,14 @@ const listFollowUps = async (req, res) => {
       success: true,
       roleKey,
       roleLabel: ROLE_LABELS[roleKey] || 'User',
+      permissions: caps,
       actor: {
         id: String(user._id),
         name: user.name,
         department: user.department || '',
         role: user.role || '',
       },
-      data: docs.map((d) => serializeRecord(d, roleKey)),
+      data: docs.map((d) => serializeRecord(d, caps, roleKey)),
     });
   } catch (err) {
     console.error('[PcFollowUp] list error:', err);
@@ -368,27 +582,30 @@ const getFollowUpById = async (req, res) => {
     }
 
     const roleKey = resolveRoleKey(req.authUser);
-    if (!isOwnerOfRecord(doc, req.authUser, roleKey) && roleKey !== 'pc') {
+    const caps = await resolveCapabilities(req.authUser, roleKey);
+
+    if (!caps.canViewAll && !isOwnerOfRecord(doc, req.authUser, roleKey)) {
       return res.status(403).json({ success: false, message: 'Access denied to this follow-up.' });
     }
 
-    return res.json({ success: true, data: serializeRecord(doc, roleKey) });
+    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     console.error('[PcFollowUp] getById error:', err);
     return res.status(500).json({ success: false, message: 'Failed to load follow-up.' });
   }
 };
 
-// ─── POST /pc-followup/batch-request (CRM / Admin → PC) ──────────────────────
+// ─── POST /pc-followup/batch-request (CRM → PC) ──────────────────────────────
 const createBatchRequest = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
 
-    if (!['crm', 'admin'].includes(roleKey)) {
+    if (!caps.canRequestToPC) {
       return res.status(403).json({
         success: false,
-        message: 'Only CRM or Admin can assign follow-up requests to PC.',
+        message: 'You do not have permission to assign follow-up requests to PC.',
       });
     }
 
@@ -448,9 +665,7 @@ const createBatchRequest = async (req, res) => {
       seenJC.add(normJC);
       seenArtOrd.add(pairKey);
 
-      const processName = PRODUCTION_PROCESSES.includes(r.process)
-        ? r.process
-        : 'Job No.';
+      const processName = PRODUCTION_PROCESSES.includes(r.process) ? r.process : 'Job No.';
       const priority = PRIORITY_LEVELS.includes(r.priority) ? r.priority : 'Urgent';
       const dueDate = DATE_RE.test(String(r.dueDate || ''))
         ? String(r.dueDate)
@@ -517,7 +732,6 @@ const createBatchRequest = async (req, res) => {
       });
     }
 
-    // Pre-check existing active duplicates for clear error messaging
     const existing = await PcFollowUp.findOne({
       isDeleted: false,
       $or: [
@@ -540,18 +754,37 @@ const createBatchRequest = async (req, res) => {
     }
 
     const inserted = await PcFollowUp.insertMany(docsToInsert, { ordered: true });
+    const hasUrgent = inserted.some((doc) => doc.priority === 'Urgent');
 
-    // Notify assigned PC (non-blocking)
-    emitSafeNotifications({
-      targetUserIds: pcUser?._id ? [pcUser._id] : [],
-      title: `New Follow-up Request (${inserted.length}) from ${user.name}`,
-      message: `${user.name} assigned ${inserted.length} article${
+    // Non-blocking Email + In-App Bell notification to PC (and Admins if any Urgent article)
+    sendFollowUpEmailAndBell({
+      actorUser: user,
+      userIds: pcUser?._id ? [pcUser._id] : [],
+      names: [resolvedPCName],
+      includeAdmins: hasUrgent,
+      eyebrow: hasUrgent ? 'URGENT FOLLOW-UP REQUEST' : 'NEW CRM FOLLOW-UP REQUEST',
+      title: `${hasUrgent ? '[URGENT] ' : ''}${inserted.length} Follow-up Request${
         inserted.length > 1 ? 's' : ''
-      } (${inserted
-        .slice(0, 3)
-        .map((x) => x.articleNo)
-        .join(', ')}) for daily follow-up.`,
-      notifType: 'order_crm_assigned',
+      } from ${user.name}`,
+      subject: `[MSJ ERP] ${hasUrgent ? 'URGENT: ' : ''}${inserted.length} Follow-up Request${
+        inserted.length > 1 ? 's' : ''
+      } Assigned to ${resolvedPCName}`,
+      message: `${user.name} has assigned ${inserted.length} article${
+        inserted.length > 1 ? 's' : ''
+      } to ${resolvedPCName} for daily production follow-up.${
+        commonNote ? `\n\nCommon Note: ${cleanStr(commonNote, 500)}` : ''
+      }`,
+      details: [
+        { label: 'Requested By (CRM)', value: user.name },
+        { label: 'Assigned PC', value: resolvedPCName },
+        { label: 'Total Articles', value: String(inserted.length) },
+        { label: 'Priority Highlight', value: hasUrgent ? 'Contains Urgent Articles' : 'Normal / Important' },
+      ],
+      items: inserted.map((doc) => ({
+        name: `${doc.articleNo} — ${doc.itemName}`,
+        description: `Order: ${doc.orderId} | Job Card: ${doc.jobCardNo} | Stage: ${doc.process} | Priority: ${doc.priority} | Due: ${formatDisplayDate(doc.dueDate)}${doc.requestNote ? ` | Note: ${doc.requestNote}` : ''}`,
+        quantity: 1,
+      })),
       entityId: inserted[0]?.orderId || '',
       eventPayload: { type: 'batch_created', count: inserted.length },
     }).catch(() => {});
@@ -559,7 +792,7 @@ const createBatchRequest = async (req, res) => {
     return res.status(201).json({
       success: true,
       message: `Sent ${inserted.length} follow-up request${inserted.length > 1 ? 's' : ''} to ${resolvedPCName}.`,
-      data: inserted.map((doc) => serializeRecord(doc, roleKey)),
+      data: inserted.map((doc) => serializeRecord(doc, caps, roleKey)),
     });
   } catch (err) {
     const dupRes = handleMongoDuplicateError(err, res);
@@ -574,11 +807,12 @@ const createDirectFollowUp = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
 
-    if (!['pc', 'admin'].includes(roleKey)) {
+    if (!caps.canCreateDirect) {
       return res.status(403).json({
         success: false,
-        message: 'Only PC Team or Admin can add direct follow-up records.',
+        message: 'You do not have permission to add direct follow-up records.',
       });
     }
 
@@ -703,20 +937,35 @@ const createDirectFollowUp = async (req, res) => {
       ],
     });
 
-    emitSafeNotifications({
-      targetUserIds: [crmUser?._id, pcUser?._id].filter(
-        (tid) => tid && String(tid) !== String(user._id)
-      ),
-      title: `Follow-up Added: ${articleNo}`,
-      message: `${user.name} registered ${articleNo} (${jobCardNo}) in ${processName}.`,
-      notifType: 'order_crm_assigned',
+    sendFollowUpEmailAndBell({
+      actorUser: user,
+      userIds: [crmUser?._id, pcUser?._id],
+      names: [resolvedCrmName, resolvedPCName],
+      includeAdmins: priority === 'Urgent',
+      eyebrow: 'NEW FOLLOW-UP REGISTERED',
+      title: `Follow-up Added: ${articleNo} (${jobCardNo})`,
+      subject: `[MSJ ERP] New Follow-up Registered: ${articleNo} — ${processName}`,
+      message: `${user.name} registered article ${articleNo} (${itemName}) in ${processName} for follow-up tracking.`,
+      details: [
+        { label: 'Order ID', value: orderId },
+        { label: 'Article No.', value: articleNo },
+        { label: 'Job Card No.', value: jobCardNo },
+        { label: 'Item Name', value: itemName },
+        { label: 'Process Stage', value: processName },
+        { label: 'Priority', value: priority },
+        { label: 'Status', value: status },
+        { label: 'CRM Owner', value: resolvedCrmName },
+        { label: 'Assigned PC', value: resolvedPCName },
+        { label: 'Required Date', value: formatDisplayDate(dueDate) },
+        { label: 'Remarks', value: remark },
+      ],
       entityId: orderId,
       eventPayload: { type: 'created', id: String(created._id) },
     }).catch(() => {});
 
     return res.status(201).json({
       success: true,
-      data: serializeRecord(created, roleKey),
+      data: serializeRecord(created, caps, roleKey),
     });
   } catch (err) {
     const dupRes = handleMongoDuplicateError(err, res);
@@ -726,16 +975,17 @@ const createDirectFollowUp = async (req, res) => {
   }
 };
 
-// ─── PATCH /pc-followup/:id/accept (PC / Admin accepts CRM request) ──────────
+// ─── PATCH /pc-followup/:id/accept ───────────────────────────────────────────
 const acceptRequest = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
 
-    if (!['pc', 'admin'].includes(roleKey)) {
+    if (!caps.canAcceptRequest) {
       return res.status(403).json({
         success: false,
-        message: 'Only PC Team or Admin can accept CRM follow-up requests.',
+        message: 'You do not have permission to accept CRM follow-up requests.',
       });
     }
 
@@ -749,7 +999,7 @@ const acceptRequest = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Follow-up request not found.' });
     }
 
-    if (roleKey === 'pc' && !isOwnerOfRecord(doc, user, 'pc')) {
+    if (roleKey === 'pc' && !caps.canViewAll && !isOwnerOfRecord(doc, user, 'pc')) {
       return res.status(403).json({
         success: false,
         message: 'This request is assigned to another PC member.',
@@ -778,32 +1028,45 @@ const acceptRequest = async (req, res) => {
 
     await doc.save();
 
-    emitSafeNotifications({
-      targetUserIds: doc.crmUserId ? [doc.crmUserId] : [],
-      title: `Request Accepted: ${doc.articleNo}`,
-      message: `${user.name} accepted your follow-up request for ${doc.articleNo} (${doc.jobCardNo}).`,
-      notifType: 'order_crm_assigned',
+    sendFollowUpEmailAndBell({
+      actorUser: user,
+      userIds: [doc.crmUserId, doc.requestedByUserId],
+      names: [doc.crmName, doc.requestedBy],
+      eyebrow: 'FOLLOW-UP REQUEST ACCEPTED',
+      title: `Request Accepted: ${doc.articleNo} (${doc.jobCardNo})`,
+      subject: `[MSJ ERP] Request Accepted by ${user.name}: ${doc.articleNo}`,
+      message: `${user.name} has accepted your follow-up request for ${doc.articleNo} (${doc.itemName}) and will share daily status updates.`,
+      details: [
+        { label: 'Order ID', value: doc.orderId },
+        { label: 'Article No.', value: doc.articleNo },
+        { label: 'Job Card No.', value: doc.jobCardNo },
+        { label: 'Item Name', value: doc.itemName },
+        { label: 'Current Stage', value: doc.process },
+        { label: 'Accepted By', value: user.name },
+        { label: 'Due Date', value: formatDisplayDate(doc.dueDate) },
+      ],
       entityId: doc.orderId,
       eventPayload: { type: 'accepted', id: String(doc._id) },
     }).catch(() => {});
 
-    return res.json({ success: true, data: serializeRecord(doc, roleKey) });
+    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     console.error('[PcFollowUp] accept error:', err);
     return res.status(500).json({ success: false, message: 'Failed to accept request.' });
   }
 };
 
-// ─── POST /pc-followup/:id/daily-update (PC / Production / Admin) ───────────
+// ─── POST /pc-followup/:id/daily-update ──────────────────────────────────────
 const addDailyUpdate = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
 
-    if (!['pc', 'production', 'admin'].includes(roleKey)) {
+    if (!caps.canUpdateStatus) {
       return res.status(403).json({
         success: false,
-        message: 'Only PC, Production, or Admin can log daily follow-up updates.',
+        message: 'You do not have permission to post daily follow-up updates.',
       });
     }
 
@@ -817,13 +1080,20 @@ const addDailyUpdate = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Follow-up record not found.' });
     }
 
+    if (roleKey === 'pc' && !caps.canViewAll && !isOwnerOfRecord(doc, user, 'pc')) {
+      return res.status(403).json({
+        success: false,
+        message: 'This article is assigned to another PC member. Grant "View All Follow-ups" to update it.',
+      });
+    }
+
     const b = req.body || {};
     const statusInput = cleanStr(b.status, 40);
     const remarks = cleanStr(b.remarks, 1500);
     const employee = cleanStr(b.employee, 120) || doc.productionLead;
     const delayReasonInput = cleanStr(b.delayReason, 100);
     const delayNoteInput = cleanStr(b.delayNote, 1000);
-    const advanceStage = Boolean(b.advanceStage);
+    const advanceStage = Boolean(b.advanceStage) && caps.canAdvanceStage;
 
     if (!FOLLOWUP_STATUSES.includes(statusInput)) {
       return res.status(400).json({ success: false, message: 'Select a valid status.' });
@@ -929,7 +1199,7 @@ const addDailyUpdate = async (req, res) => {
     doc.process = finalProcess;
     doc.completedProcesses = Array.from(completedSet);
     doc.status = finalStatus;
-    if (['pc', 'admin'].includes(roleKey) && PRIORITY_LEVELS.includes(b.priority)) {
+    if (caps.canEditDetails && PRIORITY_LEVELS.includes(b.priority)) {
       doc.priority = b.priority;
     }
     doc.productionLead = employee;
@@ -943,11 +1213,38 @@ const addDailyUpdate = async (req, res) => {
 
     await doc.save();
 
-    emitSafeNotifications({
-      targetUserIds: doc.crmUserId ? [doc.crmUserId] : [],
-      title: `Daily Update: ${doc.articleNo} (${finalStatus})`,
-      message: `${user.name} updated ${doc.articleNo} in ${finalProcess}: "${remarks}"`,
-      notifType: 'order_crm_assigned',
+    const isAlertStatus = ['Delayed', 'On Hold'].includes(finalStatus);
+    const eyebrow = isAlertStatus
+      ? 'FOLLOW-UP DELAY / HOLD ALERT'
+      : finalStatus === 'Completed'
+        ? 'ARTICLE COMPLETED'
+        : didAdvance
+          ? 'STAGE COMPLETED & ADVANCED'
+          : 'DAILY FOLLOW-UP UPDATE';
+
+    sendFollowUpEmailAndBell({
+      actorUser: user,
+      userIds: [doc.crmUserId, doc.assignedPCUserId],
+      names: [doc.crmName, doc.assignedPC],
+      includeAdmins: isAlertStatus || finalStatus === 'Completed',
+      eyebrow,
+      title: `${doc.articleNo} — ${didAdvance ? `Moved to ${finalProcess}` : finalStatus}`,
+      subject: `[MSJ ERP] ${isAlertStatus ? 'ALERT: ' : ''}Daily Update ${doc.articleNo} (${doc.jobCardNo}) — ${finalStatus}`,
+      message: `${user.name} posted a daily follow-up update for ${doc.articleNo} (${doc.itemName}):\n\n"${remarks}"`,
+      details: [
+        { label: 'Order ID', value: doc.orderId },
+        { label: 'Article No.', value: doc.articleNo },
+        { label: 'Job Card No.', value: doc.jobCardNo },
+        { label: 'Item Name', value: doc.itemName },
+        { label: 'Stage', value: didAdvance ? `${prevProcess} → ${finalProcess}` : finalProcess },
+        { label: 'Status', value: finalStatus },
+        { label: 'Updated By', value: `${user.name} (${ROLE_LABELS[roleKey] || 'Team'})` },
+        ...(employee ? [{ label: 'Karigar / Lead', value: employee }] : []),
+        ...(delayReason ? [{ label: 'Delay / Hold Reason', value: `${delayReason}${delayNote ? ` — ${delayNote}` : ''}` }] : []),
+        { label: 'Committed Date', value: formatDisplayDate(finalDate) },
+        ...(nextFollowUpDate ? [{ label: 'Next Follow-up', value: formatDisplayDate(nextFollowUpDate) }] : []),
+        { label: 'Remark', value: remarks },
+      ],
       entityId: doc.orderId,
       eventPayload: { type: 'daily_update', id: String(doc._id) },
     }).catch(() => {});
@@ -956,7 +1253,7 @@ const addDailyUpdate = async (req, res) => {
       success: true,
       didAdvance,
       nextStage: didAdvance ? nextStage : null,
-      data: serializeRecord(doc, roleKey),
+      data: serializeRecord(doc, caps, roleKey),
     });
   } catch (err) {
     console.error('[PcFollowUp] daily-update error:', err);
@@ -964,16 +1261,17 @@ const addDailyUpdate = async (req, res) => {
   }
 };
 
-// ─── PATCH /pc-followup/:id (PC / Admin edit article metadata) ───────────────
+// ─── PATCH /pc-followup/:id ──────────────────────────────────────────────────
 const editFollowUp = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
 
-    if (!['pc', 'admin'].includes(roleKey)) {
+    if (!caps.canEditDetails) {
       return res.status(403).json({
         success: false,
-        message: 'Only PC Team or Admin can edit follow-up details.',
+        message: 'You do not have permission to edit follow-up details.',
       });
     }
 
@@ -987,8 +1285,16 @@ const editFollowUp = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Follow-up record not found.' });
     }
 
+    if (roleKey === 'pc' && !caps.canViewAll && !isOwnerOfRecord(doc, user, 'pc')) {
+      return res.status(403).json({
+        success: false,
+        message: 'This article is assigned to another PC member. Grant "View All Follow-ups" to edit it.',
+      });
+    }
+
     const b = req.body || {};
     const changes = [];
+    let newPcUser = null;
 
     if (b.orderId !== undefined) {
       const val = cleanStr(b.orderId, 80);
@@ -1049,10 +1355,10 @@ const editFollowUp = async (req, res) => {
       doc.crmUserId = crmUser?._id || null;
     }
     if (b.assignedPC && cleanStr(b.assignedPC, 120) !== doc.assignedPC) {
-      const pcUser = await resolveUserDoc(b.assignedPCUserId, b.assignedPC);
-      changes.push(`PC: ${doc.assignedPC} → ${pcUser?.name || cleanStr(b.assignedPC, 120)}`);
-      doc.assignedPC = pcUser?.name || cleanStr(b.assignedPC, 120);
-      doc.assignedPCUserId = pcUser?._id || null;
+      newPcUser = await resolveUserDoc(b.assignedPCUserId, b.assignedPC);
+      changes.push(`PC: ${doc.assignedPC} → ${newPcUser?.name || cleanStr(b.assignedPC, 120)}`);
+      doc.assignedPC = newPcUser?.name || cleanStr(b.assignedPC, 120);
+      doc.assignedPCUserId = newPcUser?._id || null;
     }
 
     doc.history.unshift({
@@ -1066,12 +1372,32 @@ const editFollowUp = async (req, res) => {
 
     await doc.save();
 
-    emitSafeNotifications({
-      targetUserIds: [],
-      eventPayload: { type: 'edited', id: String(doc._id) },
-    }).catch(() => {});
+    if (newPcUser) {
+      sendFollowUpEmailAndBell({
+        actorUser: user,
+        userIds: [newPcUser._id],
+        names: [doc.assignedPC],
+        eyebrow: 'FOLLOW-UP REASSIGNED',
+        title: `Reassigned to You: ${doc.articleNo}`,
+        subject: `[MSJ ERP] Follow-up Reassigned: ${doc.articleNo} (${doc.jobCardNo})`,
+        message: `${user.name} reassigned follow-up ${doc.articleNo} (${doc.itemName}) to ${doc.assignedPC}.`,
+        details: [
+          { label: 'Order ID', value: doc.orderId },
+          { label: 'Article No.', value: doc.articleNo },
+          { label: 'Job Card No.', value: doc.jobCardNo },
+          { label: 'Stage', value: doc.process },
+          { label: 'Priority', value: doc.priority },
+          { label: 'CRM Owner', value: doc.crmName },
+          { label: 'Due Date', value: formatDisplayDate(doc.dueDate) },
+        ],
+        entityId: doc.orderId,
+        eventPayload: { type: 'edited', id: String(doc._id) },
+      }).catch(() => {});
+    } else {
+      emitSocketSync([], { type: 'edited', id: String(doc._id) });
+    }
 
-    return res.json({ success: true, data: serializeRecord(doc, roleKey) });
+    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     const dupRes = handleMongoDuplicateError(err, res);
     if (dupRes) return dupRes;
@@ -1080,13 +1406,14 @@ const editFollowUp = async (req, res) => {
   }
 };
 
-// ─── POST /pc-followup/:id/reminder (Remind PC / Snooze / Acknowledge) ────────
+// ─── POST /pc-followup/:id/reminder ──────────────────────────────────────────
 const reminderAction = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
 
-    if (!['crm', 'pc', 'admin'].includes(roleKey)) {
+    if (!caps.canManageReminders) {
       return res.status(403).json({
         success: false,
         message: 'You do not have permission to manage reminders.',
@@ -1103,7 +1430,8 @@ const reminderAction = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Follow-up record not found.' });
     }
 
-    if (roleKey === 'crm' && !isOwnerOfRecord(doc, user, 'crm')) {
+    // Also reject unauthorized CRM/PC accessing someone else's reminder
+    if (!caps.canViewAll && ['crm', 'pc'].includes(roleKey) && !isOwnerOfRecord(doc, user, roleKey)) {
       return res.status(403).json({ success: false, message: 'Access denied to this follow-up.' });
     }
 
@@ -1132,34 +1460,49 @@ const reminderAction = async (req, res) => {
 
     await doc.save();
 
-    if (roleKey === 'crm' && doc.assignedPCUserId) {
-      emitSafeNotifications({
-        targetUserIds: [doc.assignedPCUserId],
-        title: `Follow-up Reminder: ${doc.articleNo}`,
-        message: `${user.name} sent a reminder for daily update on ${doc.articleNo} (${doc.jobCardNo}).`,
-        notifType: 'order_crm_assigned',
+    // Send reminder email when CRM/Admin pings PC (not for snooze-only)
+    if (snoozeDays === 0 && (customNote || roleKey === 'crm')) {
+      sendFollowUpEmailAndBell({
+        actorUser: user,
+        userIds: doc.assignedPCUserId ? [doc.assignedPCUserId] : [],
+        names: [doc.assignedPC],
+        eyebrow: 'FOLLOW-UP REMINDER',
+        title: `Reminder: ${doc.articleNo} (${doc.jobCardNo}) Needs Update`,
+        subject: `[MSJ ERP] Reminder: Daily Update Needed for ${doc.articleNo}`,
+        message: `${user.name} sent a follow-up reminder requesting today's status update for ${doc.articleNo} (${doc.itemName}).${customNote ? `\n\nNote: ${customNote}` : ''}`,
+        details: [
+          { label: 'Order ID', value: doc.orderId },
+          { label: 'Article No.', value: doc.articleNo },
+          { label: 'Job Card No.', value: doc.jobCardNo },
+          { label: 'Current Stage', value: doc.process },
+          { label: 'Priority', value: doc.priority },
+          { label: 'Status', value: doc.status },
+          { label: 'Target Date', value: formatDisplayDate(doc.committedDate || doc.dueDate) },
+          { label: 'Reminded By', value: user.name },
+        ],
         entityId: doc.orderId,
         eventPayload: { type: 'reminder', id: String(doc._id) },
       }).catch(() => {});
     }
 
-    return res.json({ success: true, data: serializeRecord(doc, roleKey) });
+    return res.json({ success: true, data: serializeRecord(doc, caps, roleKey) });
   } catch (err) {
     console.error('[PcFollowUp] reminder error:', err);
     return res.status(500).json({ success: false, message: 'Failed to process reminder.' });
   }
 };
 
-// ─── DELETE /pc-followup/:id (Admin-only soft delete) ────────────────────────
+// ─── DELETE /pc-followup/:id ─────────────────────────────────────────────────
 const deleteFollowUp = async (req, res) => {
   try {
     const user = req.authUser;
     const roleKey = resolveRoleKey(user);
+    const caps = await resolveCapabilities(user, roleKey);
 
-    if (roleKey !== 'admin') {
+    if (!caps.canDelete) {
       return res.status(403).json({
         success: false,
-        message: 'Only Administrators can delete follow-up records.',
+        message: 'You do not have permission to delete follow-up records.',
       });
     }
 
@@ -1182,17 +1525,14 @@ const deleteFollowUp = async (req, res) => {
       action: 'deleted',
       actor: user.name,
       actorUserId: user._id,
-      actorRole: 'Admin / Management',
+      actorRole: ROLE_LABELS[roleKey] || 'Admin / Management',
       timestamp: now,
-      note: 'Record soft-deleted by Administrator.',
+      note: `Record soft-deleted by ${user.name}.`,
     });
 
     await doc.save();
 
-    emitSafeNotifications({
-      targetUserIds: [],
-      eventPayload: { type: 'deleted', id: String(doc._id) },
-    }).catch(() => {});
+    emitSocketSync([], { type: 'deleted', id: String(doc._id) });
 
     return res.json({ success: true, message: `Deleted ${doc.articleNo}.` });
   } catch (err) {
